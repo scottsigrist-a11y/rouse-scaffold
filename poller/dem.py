@@ -31,19 +31,25 @@ TNM_API = "https://tnmaccess.nationalmap.gov/api/v1/products"
 S3_PREFIX = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/"
 
 
+def _utm_epsg(lon):
+    """NAD83 UTM EPSG for a longitude (3DEP DEMs are NAD83 UTM).
+    Was hardcoded to 26913 (zone 13N, Big Bend); Albany TX is zone 14N
+    and Colorado spans zones 12-13."""
+    return 26900 + int((lon + 180.0) // 6) + 1
+
+
 def _tile_bbox_utm(lat_c, lon_c, half_m=1000.0):
     from pyproj import Transformer
-    to_utm = Transformer.from_crs("EPSG:4326", "EPSG:26913", always_xy=True)
+    to_utm = Transformer.from_crs("EPSG:4326", f"EPSG:{_utm_epsg(lon_c)}", always_xy=True)
     e, n = to_utm.transform(lon_c, lat_c)
     return e - half_m, n - half_m, e + half_m, n + half_m
 
 
-def _tile_covers(path, bbox_utm):
-    """True if this GeoTIFF's bounds contain the whole tile bbox (UTM 13N
-    for the Texas work area; falls back to the tile's own CRS bounds)."""
+def _tile_covers(path, bbox_utm, epsg):
+    """True if this GeoTIFF's bounds contain the whole tile bbox."""
     try:
         with rasterio.open(path) as ds:
-            if ds.crs and ds.crs.to_epsg() == 26913:
+            if ds.crs and ds.crs.to_epsg() == epsg:
                 w, s, e_, n_ = ds.bounds
             else:
                 return False
@@ -57,6 +63,7 @@ def find_local_dem(lat_c, lon_c, extra_dirs=None):
     """Return [paths] of local DEMs whose union covers the tile box, or [].
     A box straddling a tile edge needs two files (as Hot Springs does)."""
     bbox = _tile_bbox_utm(lat_c, lon_c)
+    epsg = _utm_epsg(lon_c)
     dirs = list(DEFAULT_DEM_DIRS) + list(extra_dirs or [])
     hits = []
     for d in dirs:
@@ -66,7 +73,7 @@ def find_local_dem(lat_c, lon_c, extra_dirs=None):
             if not name.lower().endswith((".tif", ".tiff")):
                 continue
             p = os.path.join(d, name)
-            if _tile_covers(p, bbox):
+            if _tile_covers(p, bbox, epsg):
                 hits.append(p)
     # Keep only files that actually intersect the box (a covering file is
     # enough on its own; two half-covering files are not handled here —
@@ -84,7 +91,7 @@ def find_local_dem(lat_c, lon_c, extra_dirs=None):
             p = os.path.join(d, name)
             try:
                 with rasterio.open(p) as ds:
-                    if ds.crs and ds.crs.to_epsg() == 26913:
+                    if ds.crs and ds.crs.to_epsg() == epsg:
                         w, s, e_, n_ = ds.bounds
                         emin, nmin, emax, nmax = bbox
                         if w < emax and e_ > emin and s < nmax and n_ > nmin:

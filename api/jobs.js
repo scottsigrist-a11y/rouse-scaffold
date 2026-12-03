@@ -20,6 +20,7 @@
 import { kvGet, kvSet, KEYS } from './lib/kv.js';
 import {
   getRun, saveRun, getVersion, getProject, recordMeasurement, estimateSeconds,
+  listActiveRuns,
 } from './lib/store.js';
 
 function send(res, status, body) {
@@ -38,12 +39,47 @@ function checkToken(req) {
   return { ok: true };
 }
 
+// One queue-list entry: project title only, no coordinates or addresses
+// (locations stay private — the queue list never carries them).
+function queueItem(run, position) {
+  return {
+    runId: run.id,
+    projectId: run.projectId,
+    projectTitle: run.projectTitle || '',
+    versionLabel: run.versionLabel,
+    status: run.status,
+    position,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    tilesDone: run.tilesDone,
+    tilesTotal: run.tilesTotal,
+    elapsedSec: run.elapsedSec,
+    etaSec: run.etaSec,
+    estimateSec: run.estimateSec,
+  };
+}
+
 export default async function handler(req, res) {
   try {
     if (req.method === 'GET') {
       if (req.query?.action === 'queue') {
         const queue = (await kvGet(KEYS.queue)) || [];
-        return send(res, 200, { queued: queue.length });
+        const active = await listActiveRuns();
+        const byId = new Map(active.map((r) => [r.id, r]));
+        // Running jobs first (position 0), then queued jobs in queue order.
+        const items = [];
+        for (const r of active.filter((x) => x.status === 'running')) {
+          items.push(queueItem(r, 0));
+        }
+        queue.forEach((id, i) => {
+          const r = byId.get(id);
+          if (r && r.status === 'queued') items.push(queueItem(r, i + 1));
+        });
+        return send(res, 200, {
+          queued: queue.length,
+          running: active.filter((r) => r.status === 'running').length,
+          items,
+        });
       }
       return send(res, 405, { error: 'Method not allowed' });
     }

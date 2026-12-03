@@ -44,9 +44,8 @@ best pipeline until its own code/model is registered in
 ## Size limits
 
 One config value caps project size: `maxAcres` in `config.json` (currently
-**100 acres**; planned maximum **500 acres**). The UI offers size selection
-up to the current cap and says the cap opens wider as testing accuracy
-improves. The cap is an accuracy/product decision, not a compute limit —
+**1,000 acres**). The UI offers fixed-size rectangle placement (10, 25, 50,
+100, 500 acres) and free drawing up to the cap. The cap is an accuracy/product decision, not a compute limit —
 see `docs/capacity.md`. A 500-acre project is ~2 km², 1–2 DEM tiles.
 
 ## File map

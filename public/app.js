@@ -16,6 +16,8 @@ const state = {
   drawMode: false,
   drawStart: null,
   drawRect: null,
+  rectSize: null,       // fixed-size rectangle acres armed for placement, or null
+  queueTimer: null,
   pickedPolygon: null,  // { polygon, source, parcel, acres }
   validated: null,      // { displayName, lat, lon }
   selectedAnomaly: null,
@@ -86,8 +88,7 @@ async function boot() {
     document.getElementById('app-tagline').textContent = state.config.tagline || 'land analysis';
     document.getElementById('foot-note').textContent =
       `${state.config.projectName} — a division of Snooze Licensing. Site locations are private ` +
-      `and never published. Projects are currently limited to ${state.config.maxAcres} acres ` +
-      `(planned maximum ${state.config.plannedMaxAcres} acres).`;
+      `and never published. Projects are currently limited to ${state.config.maxAcres} acres.`;
     state.versions = (await api('/api/versions')).versions;
     $('#nav-projects').onclick = () => { location.hash = '#/'; };
     $('#nav-new').onclick = () => { location.hash = '#/new'; };
@@ -134,15 +135,72 @@ async function showList() {
   }
   view.innerHTML = `
     <h2>Projects (${state.projects.length})</h2>
+    <div class="card">
+      <h3>Queue</h3>
+      <div id="queue-out"><p class="hint">Loading queue…</p></div>
+    </div>
     <div class="grid">${state.projects.map((p) => `
       <div class="card">
         <h3>${esc(p.title)}</h3>
         <p>${esc(p.ownerName)} — ${esc(p.address)}<br>
         ${p.areaAcres} acres
         ${p.parcel ? ` · Parcel ${esc(p.parcel.propId)}` : ''}</p>
+        ${lastRunHtml(p)}
         <p><button class="btn" onclick="location.hash='#/project/${esc(p.id)}'">Open</button></p>
       </div>`).join('')}
     </div>`;
+  renderQueue();
+  state.queueTimer = setInterval(renderQueue, 15000);
+}
+
+// High-level results for a project card: the last successful run plus
+// counts. A project with runs but no completed run says so plainly.
+function lastRunHtml(p) {
+  const c = p.runCounts || {};
+  if (p.lastRun) {
+    const lr = p.lastRun;
+    const extra = c.total > 1
+      ? `<br><span class="hint">${c.total} runs total${c.failed ? ` · ${c.failed} failed` : ''}${c.active ? ` · ${c.active} in queue` : ''}</span>`
+      : '';
+    return `<p><strong>Last run:</strong> ${esc(lr.versionLabel)} · ${fmtDate(lr.finishedAt)}<br>` +
+      `${lr.survivorsTotal} candidates, ${lr.anomalies} prioritised · took ${fmtDuration(lr.elapsedSec)}${extra}</p>`;
+  }
+  if (c.total) {
+    return `<p class="hint">${c.total} run${c.total === 1 ? '' : 's'} so far — none completed yet` +
+      `${c.failed ? ` · ${c.failed} failed` : ''}${c.active ? ` · ${c.active} in queue` : ''}.</p>`;
+  }
+  return '<p class="hint">No runs yet.</p>';
+}
+
+// The queue list: running jobs first, then queued jobs in line order,
+// each with its queued time and waiting/running time. Refreshes while
+// the project list is on screen.
+async function renderQueue() {
+  const el = $('#queue-out');
+  if (!el) return;
+  try {
+    const q = await api('/api/jobs?action=queue');
+    if (!q.items || q.items.length === 0) {
+      el.innerHTML = '<p class="hint">Queue is empty — nothing waiting or running.</p>';
+      return;
+    }
+    el.innerHTML = q.items.map((it) => {
+      const waitingSec = Math.max(0, Math.round((Date.now() - new Date(it.createdAt).getTime()) / 1000));
+      const when = it.status === 'running'
+        ? `Running — ${it.tilesDone} of ${it.tilesTotal} tiles · elapsed ${fmtDuration(it.elapsedSec)} · ETA ${it.etaSec !== null && it.etaSec !== undefined ? fmtDuration(it.etaSec) : '—'}`
+        : `Queued — #${it.position} in line · waiting ${fmtDuration(waitingSec)} · estimated ${fmtDuration(it.estimateSec)}`;
+      return `<div class="run-row">
+        <div>
+          <strong>${esc(it.projectTitle)}</strong> ${statusBadge(it.status)}
+          <span class="hint"> · ${esc(it.versionLabel)} · queued ${fmtDate(it.createdAt)}</span><br>
+          ${when}
+        </div>
+        <div><button class="btn small" onclick="location.hash='#/project/${esc(it.projectId)}'">Open</button></div>
+      </div>`;
+    }).join('');
+  } catch (err) {
+    el.innerHTML = `<p class="hint">Queue could not be loaded: ${esc(err.message)}</p>`;
+  }
 }
 
 function defaultVersionLabel() {
@@ -181,8 +239,12 @@ function showNew() {
         <h3>Property boundary</h3>
         <p class="hint">Click the map to select the county parcel at that point.
         If no parcel is found there, draw the boundary as a rectangle.
-        Current limit: <strong>${state.config.maxAcres} acres</strong>
-        (planned maximum ${state.config.plannedMaxAcres} acres).</p>
+        Current limit: <strong>${state.config.maxAcres} acres</strong>.</p>
+        <p class="hint">Or place a fixed-size rectangle: pick a size, then click the map to drop a square of that area, centred on the click.</p>
+        <div class="toolbar" id="size-row">
+          ${[10, 25, 50, 100, 500].map((a) => `<button class="btn small size-btn" data-acres="${a}">${a} acres</button>`).join('')}
+        </div>
+        <div class="map-note hint" id="size-out"></div>
         <div id="new-map" class="map"></div>
         <div class="map-note" id="boundary-out">No boundary selected yet.</div>
         <div class="toolbar">
@@ -196,6 +258,54 @@ function showNew() {
   $('#btn-draw').onclick = () => setDrawMode(true);
   $('#btn-clear-boundary').onclick = clearBoundary;
   $('#btn-save').onclick = saveNewProject;
+  document.querySelectorAll('.size-btn').forEach((b) => {
+    b.onclick = () => armRectSize(parseInt(b.dataset.acres, 10));
+  });
+}
+
+// Arm (or disarm) fixed-size rectangle placement. While a size is armed,
+// the next map click drops a square of that area centred on the click
+// instead of looking up a parcel.
+function armRectSize(acres) {
+  const out = $('#size-out');
+  if (state.rectSize === acres) {
+    state.rectSize = null;
+    document.querySelectorAll('.size-btn').forEach((b) => b.classList.remove('active'));
+    if (out) out.textContent = '';
+    if (state.map) state.map.getContainer().style.cursor = '';
+    return;
+  }
+  setDrawMode(false);
+  state.rectSize = acres;
+  document.querySelectorAll('.size-btn').forEach((b) => {
+    b.classList.toggle('active', parseInt(b.dataset.acres, 10) === acres);
+  });
+  const sideM = Math.round(Math.sqrt(acres * 4046.8564224));
+  if (out) out.textContent = `Placing a ${acres}-acre square (about ${sideM} m per side). Click the map to drop it — click the size again to cancel.`;
+  if (state.map) state.map.getContainer().style.cursor = 'crosshair';
+}
+
+function placeFixedRect(lat, lon, acres) {
+  const sideM = Math.sqrt(acres * 4046.8564224);
+  const dlat = (sideM / 2) / 111000;
+  const dlon = (sideM / 2) / (111000 * Math.cos((lat * Math.PI) / 180));
+  const polygon = {
+    type: 'Polygon',
+    coordinates: [[
+      [lon - dlon, lat - dlat], [lon + dlon, lat - dlat],
+      [lon + dlon, lat + dlat], [lon - dlon, lat + dlat],
+      [lon - dlon, lat - dlat],
+    ]],
+  };
+  state.rectSize = null;
+  document.querySelectorAll('.size-btn').forEach((b) => b.classList.remove('active'));
+  const out = $('#size-out');
+  if (out) out.textContent = '';
+  if (state.map) state.map.getContainer().style.cursor = '';
+  setBoundary({
+    polygon, source: `fixed-rectangle:${acres}`, parcel: null,
+    acres: polygonAcresClient(polygon.coordinates[0]),
+  });
 }
 
 async function validateAddress() {
@@ -244,6 +354,10 @@ function initNewMap() {
   state.mapLayers = {};
   map.on('click', async (e) => {
     if (state.drawMode) return;
+    if (state.rectSize) {
+      placeFixedRect(e.latlng.lat, e.latlng.lng, state.rectSize);
+      return;
+    }
     await pickParcel(e.latlng.lat, e.latlng.lng);
   });
   enableDraw(map);
@@ -301,7 +415,7 @@ function setBoundary(picked) {
   if (over) {
     html += `<div class="notice">This is ${Math.round(picked.acres)} acres — over the current ` +
       `${state.config.maxAcres}-acre limit. Draw a smaller sub-area rectangle inside the ` +
-      `property (the planned maximum is ${state.config.plannedMaxAcres} acres).</div>`;
+      `property.</div>`;
     state.pickedPolygon = null;
     if (state.mapLayers.boundary) state.map.removeLayer(state.mapLayers.boundary);
   }
@@ -311,6 +425,10 @@ function setBoundary(picked) {
 
 function clearBoundary() {
   state.pickedPolygon = null;
+  state.rectSize = null;
+  document.querySelectorAll('.size-btn').forEach((b) => b.classList.remove('active'));
+  const out = $('#size-out');
+  if (out) out.textContent = '';
   if (state.mapLayers.boundary) { state.map.removeLayer(state.mapLayers.boundary); state.mapLayers.boundary = null; }
   $('#boundary-out').textContent = 'No boundary selected yet.';
   updateSaveButton();
@@ -318,6 +436,12 @@ function clearBoundary() {
 
 function setDrawMode(on) {
   state.drawMode = on;
+  if (on) {
+    state.rectSize = null;
+    document.querySelectorAll('.size-btn').forEach((b) => b.classList.remove('active'));
+    const out = $('#size-out');
+    if (out) out.textContent = '';
+  }
   const btn = $('#btn-draw');
   if (btn) btn.textContent = on ? 'Drawing… click and drag on the map' : 'Draw rectangle';
   if (state.map) state.map.getContainer().style.cursor = on ? 'crosshair' : '';
@@ -561,6 +685,7 @@ function startPolling() {
 
 function stopPolling() {
   if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  if (state.queueTimer) { clearInterval(state.queueTimer); state.queueTimer = null; }
 }
 
 async function pollRun() {

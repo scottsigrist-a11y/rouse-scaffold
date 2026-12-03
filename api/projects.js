@@ -1,12 +1,14 @@
 // /api/projects — project CRUD.
-//   GET    /api/projects            -> list (newest first)
+//   GET    /api/projects            -> list (newest first), each with
+//                                      lastRun (newest completed run with
+//                                      results, or null) and runCounts.
 //   GET    /api/projects?id=...     -> one project
 //   POST   /api/projects            -> create { title, ownerName, address,
 //                                      addressValidated { displayName, lat, lon },
 //                                      polygon, polygonSource, parcel }
 //   PATCH  /api/projects?id=...     -> edit title / ownerName / address / polygon
 //   DELETE /api/projects?id=...     -> delete project and its runs
-// Size rule (config.json): a project may not exceed maxAcres (100). The
+// Size rule (config.json): a project may not exceed maxAcres (1000). The
 // cap is a product/testing decision, not a compute limit — see docs/capacity.md.
 // The UI enforces the cap while drawing; the API enforces it again here.
 
@@ -15,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { polygonAcres } from './lib/geo.js';
 import {
-  getProjects, getProject, saveProject, deleteProject, newId, nowIso,
+  getProjects, getProject, saveProject, deleteProject, newId, nowIso, listRuns,
 } from './lib/store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -44,7 +46,34 @@ export default async function handler(req, res) {
       const list = Object.values(projects).sort(
         (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)
       );
-      return send(res, 200, { projects: list });
+      // Attach each project's last successful run and run counts so the
+      // project cards can show high-level results without extra fetches.
+      const enriched = [];
+      for (const p of list) {
+        const runs = await listRuns(p.id);
+        const completed = runs.filter((r) => r.status === 'completed' && r.results);
+        const last = completed[0] || null;
+        enriched.push({
+          ...p,
+          lastRun: last
+            ? {
+                id: last.id,
+                versionLabel: last.versionLabel,
+                finishedAt: last.finishedAt,
+                elapsedSec: last.elapsedSec,
+                survivorsTotal: last.results.survivorsTotal,
+                anomalies: (last.results.anomalies || []).length,
+              }
+            : null,
+          runCounts: {
+            total: runs.length,
+            completed: completed.length,
+            failed: runs.filter((r) => r.status === 'failed').length,
+            active: runs.filter((r) => r.status === 'queued' || r.status === 'running').length,
+          },
+        });
+      }
+      return send(res, 200, { projects: enriched });
     }
 
     if (req.method === 'POST') {
@@ -70,8 +99,7 @@ export default async function handler(req, res) {
         return send(res, 400, {
           error:
             `That boundary is ${Math.round(acres)} acres — projects are currently limited to ` +
-            `${config.maxAcres} acres while testing accuracy improves (planned maximum ` +
-            `${config.plannedMaxAcres} acres). Select a smaller area inside the property.`,
+            `${config.maxAcres} acres. Select a smaller area inside the property.`,
           acres: Math.round(acres),
           maxAcres: config.maxAcres,
         });

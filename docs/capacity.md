@@ -1,13 +1,13 @@
 # Capacity — acres per hour/day/week, and when staging is needed
 
-Scott's question: a project can be a piece of land up to 500 acres — will
+Scott's question: a project can be a piece of land up to 1,000 acres — will
 we need to stage based on Kaggle usage allowances, or how many acres are
 realistic per hour/day/week?
 
-Short answer: **no staging is needed at 500 acres.** A 500-acre project is
-1–2 DEM tiles and a few minutes of compute on either engine. Staging
+Short answer: **no staging is needed at 1,000 acres.** A 1,000-acre project is
+1–4 DEM tiles and a few minutes of compute on either engine. Staging
 (queueing, chunking, multi-session runs) only matters above ~20 tiles
-(~20,000 acres). The 100-acre cap is an accuracy decision, not a compute
+(~20,000 acres). The 1,000-acre cap is an accuracy decision, not a compute
 limit.
 
 ## Measured numbers (this VM, Dec 3, 2026)
@@ -32,7 +32,7 @@ polygon's bounding box:
 
 | Project | Tiles | Wall time (fetch + compute) |
 |---|---|---|
-| 100 acres (current cap) | 1 | ~2–2.5 min |
+| 1,000 acres (current cap) | 1–4 | ~2.5–10 min |
 | 500 acres, compact shape | 1 | ~2–2.5 min |
 | 500 acres, long/thin shape | 2–3 | ~4–7 min |
 | 5,000 acres | ~6 | ~15 min |
@@ -51,8 +51,8 @@ polygon's bounding box:
 
 ## Conclusion
 
-- **Up to 500 acres: no staging.** A project is one short queued job.
-  The user clicks Run, sees a ~2–5 minute estimate, and the results land
+- **Up to 1,000 acres: no staging.** A project is one short queued job.
+  The user clicks Run, sees a ~2–10 minute estimate, and the results land
   in the project.
 - **~20 tiles (~20,000 acres) and up: stage it.** The queue already
   handles this — jobs run one at a time in the background, with live
@@ -61,10 +61,10 @@ polygon's bounding box:
   (the UI already supports drawing a sub-area rectangle inside a large
   parcel).
 - **The binding constraint is accuracy, not compute.** The detector's
-  top-20 hit rate on verified ground is 1 in 20. The 100-acre cap exists
-  so early projects stay small while the detector is unproven. As
-  accuracy improves, raise `maxAcres` in `config.json` toward 500 — one
-  value, no code change.
+  top-20 hit rate on verified ground is 1 in 20. The 1,000-acre cap exists
+  so early projects stay small while the detector is unproven. It was
+  raised from 100 to 1,000 on Dec 3, 2026 — one value in `config.json`,
+  no code change.
 - **The real bottleneck for a new ranch is data, not compute:** whether
   1 m DEM coverage exists for that land, and the download. The poller
   reports uncovered tiles explicitly and never substitutes coarser data.

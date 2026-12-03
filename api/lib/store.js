@@ -189,6 +189,23 @@ export async function listRuns(projectId) {
   return runs;
 }
 
+export async function listActiveRuns() {
+  // Runs currently queued or running, across all projects, oldest first.
+  // Each carries its project title so the queue list can name the job.
+  // No locations: titles only, no coordinates or addresses.
+  const projects = await getProjects();
+  const out = [];
+  for (const p of Object.values(projects)) {
+    const runs = await listRuns(p.id);
+    for (const r of runs) {
+      if (r.status === 'queued' || r.status === 'running') {
+        out.push({ ...r, projectTitle: p.title });
+      }
+    }
+  }
+  return out.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+}
+
 export async function createRun(project, version, tiles) {
   const run = {
     id: newId('run'),
