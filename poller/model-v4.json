@@ -1,0 +1,86 @@
+{
+  "version": "v4-ranker",
+  "features": [
+    "win_mean_abs_relief",
+    "win_mean_relief",
+    "win_frac_cand",
+    "win_mean_svf",
+    "win_mean_slope",
+    "win_max_abs_relief",
+    "cand_aspect",
+    "dist_to_nodata_m",
+    "pixel_count",
+    "fill_ratio",
+    "mean_relief",
+    "mean_abs_relief",
+    "mean_svf"
+  ],
+  "scalerMean": [
+    0.7103292481965313,
+    -0.241669427329823,
+    0.11518017540136355,
+    0.8630132180456855,
+    16.80313748265539,
+    2.015470034416072,
+    1.585493284571706,
+    1386.7604740885413,
+    36.65582450832073,
+    0.5524126323751872,
+    -0.8369820765323657,
+    1.2482388097904462,
+    0.8447342630904325
+  ],
+  "scalerScale": [
+    0.34884471384640037,
+    0.47620532826154044,
+    0.07136641823172117,
+    0.07158687514531015,
+    5.5933784578180985,
+    1.1440139149289872,
+    0.937432696210408,
+    702.1901792739731,
+    38.20797059195756,
+    0.13949452298673778,
+    1.045949476725031,
+    0.48626040146277066,
+    0.0814858138162708
+  ],
+  "coef": [
+    -0.15715157409261518,
+    -0.13488886264074576,
+    -0.503040924237269,
+    0.014729192656727815,
+    0.12713380717999784,
+    0.10934956654736402,
+    -0.015220893995465836,
+    -0.4246391256686537,
+    -0.6894774471984647,
+    -2.858667052565561,
+    0.3752454568638516,
+    -1.6030706957190526,
+    0.3728077055411253
+  ],
+  "intercept": -10.028198064220037,
+  "training": {
+    "positives": 7,
+    "positiveNames": [
+      "Hot Springs / bathhouse foundation & spring",
+      "Former Store and Post Office (ruins)",
+      "Former Motel (ruins)",
+      "Livingston House (ruins)",
+      "Homer Wilson Ranch",
+      "Mariscal Mine",
+      "Castolon Historic District"
+    ],
+    "negatives": 2637,
+    "ambiguousExcluded": 10,
+    "holdOut": "Luna's Jacal (never in training)"
+  },
+  "eval": {
+    "hotSpringsTop20Hits": 1,
+    "hotSpringsNearestM": 3.4,
+    "lunaTop20Hits": 1,
+    "lunaNearestSurvivorRank": 20
+  },
+  "source": "ranker.py (v4 baseline, Nov 22 2026); trained by poller/train_model.py"
+}

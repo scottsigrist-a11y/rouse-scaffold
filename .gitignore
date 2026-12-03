@@ -1,0 +1,9 @@
+node_modules/
+.vercel/
+poller/cache/
+poller/work/
+poller/model-*.json
+!poller/model-v4.json
+*.pyc
+__pycache__/
+.DS_Store

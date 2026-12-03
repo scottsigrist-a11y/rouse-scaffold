@@ -1,0 +1,864 @@
+// Rouse — Land Analysis admin app (single-page, no framework).
+// Views: project list, new project, project detail (runs + results).
+// Coordinates are shown inside the app only, and never appear in URLs —
+// routes carry project and run ids only.
+
+const state = {
+  config: null,
+  projects: [],
+  versions: [],
+  project: null,      // current project detail
+  runs: [],
+  run: null,          // run whose results are on screen
+  pollTimer: null,
+  map: null,
+  mapLayers: {},
+  drawMode: false,
+  drawStart: null,
+  drawRect: null,
+  pickedPolygon: null,  // { polygon, source, parcel, acres }
+  validated: null,      // { displayName, lat, lon }
+  selectedAnomaly: null,
+};
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+
+// --- API -----------------------------------------------------------------
+async function api(path, { method = 'GET', body = undefined } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function fmtDuration(sec) {
+  if (sec === null || sec === undefined) return '—';
+  const s = Math.round(sec);
+  if (s < 60) return `~${s} seconds`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `~${m} min ${s % 60} sec` : `~${m} min`;
+  return `~${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  });
+}
+
+function statusBadge(status) {
+  return `<span class="badge ${esc(status)}">${esc(status)}</span>`;
+}
+
+// --- Esri satellite image URLs (no key) ----------------------------------
+function esriUrl(lat, lon, widthM, size = 400) {
+  const dlat = widthM / 2 / 111000;
+  const dlon = widthM / 2 / (111000 * Math.cos((lat * Math.PI) / 180));
+  const bbox = [lon - dlon, lat - dlat, lon + dlon, lat + dlat]
+    .map((v) => v.toFixed(6)).join(',');
+  return 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export' +
+    `?bbox=${bbox}&bboxSR=4326&size=${size},${size}&format=jpg&f=image`;
+}
+
+// --- Router ---------------------------------------------------------------
+function route() {
+  const hash = location.hash || '#/';
+  const [, view, id] = hash.split('/');
+  if (view === 'project' && id) return showProject(id);
+  if (view === 'new') return showNew();
+  return showList();
+}
+window.addEventListener('hashchange', route);
+
+async function boot() {
+  try {
+    state.config = await api('/api/config');
+    document.getElementById('app-name').textContent = state.config.projectName;
+    document.getElementById('app-tagline').textContent = state.config.tagline || 'land analysis';
+    document.getElementById('foot-note').textContent =
+      `${state.config.projectName} — a division of Snooze Licensing. Site locations are private ` +
+      `and never published. Projects are currently limited to ${state.config.maxAcres} acres ` +
+      `(planned maximum ${state.config.plannedMaxAcres} acres).`;
+    state.versions = (await api('/api/versions')).versions;
+    $('#nav-projects').onclick = () => { location.hash = '#/'; };
+    $('#nav-new').onclick = () => { location.hash = '#/new'; };
+    route();
+  } catch (err) {
+    $('#view').innerHTML = `<div class="error"><strong>Could not load the app.</strong><br>${esc(err.message)}</div>`;
+  }
+}
+
+function destroyMap() {
+  if (state.map) {
+    try { state.map.remove(); } catch { /* already gone */ }
+    state.map = null;
+    state.mapLayers = {};
+  }
+  state.drawMode = false;
+  state.drawStart = null;
+  state.drawRect = null;
+}
+
+// --- Project list ---------------------------------------------------------
+async function showList() {
+  stopPolling();
+  destroyMap();
+  const view = $('#view');
+  view.innerHTML = '<div class="loading">Loading projects…</div>';
+  try {
+    state.projects = (await api('/api/projects')).projects;
+  } catch (err) {
+    view.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    return;
+  }
+  if (state.projects.length === 0) {
+    view.innerHTML = `
+      <div class="card">
+        <h2>No projects yet</h2>
+        <p>Create your first project: a title, the landowner's name, a validated
+        land address, and the property boundary from the county parcel map
+        (or draw it). Analysis runs on the current best detector version
+        (${esc(defaultVersionLabel())}).</p>
+        <button class="btn gold" onclick="location.hash='#/new'">+ New project</button>
+      </div>`;
+    return;
+  }
+  view.innerHTML = `
+    <h2>Projects (${state.projects.length})</h2>
+    <div class="grid">${state.projects.map((p) => `
+      <div class="card">
+        <h3>${esc(p.title)}</h3>
+        <p>${esc(p.ownerName)} — ${esc(p.address)}<br>
+        ${p.areaAcres} acres
+        ${p.parcel ? ` · Parcel ${esc(p.parcel.propId)}` : ''}</p>
+        <p><button class="btn" onclick="location.hash='#/project/${esc(p.id)}'">Open</button></p>
+      </div>`).join('')}
+    </div>`;
+}
+
+function defaultVersionLabel() {
+  const d = state.versions.find((v) => v.isDefault);
+  return d ? d.label : '—';
+}
+
+// --- New project ----------------------------------------------------------
+function showNew() {
+  stopPolling();
+  destroyMap();
+  state.pickedPolygon = null;
+  state.validated = null;
+  $('#view').innerHTML = `
+    <h2>New project</h2>
+    <div class="grid two">
+      <div class="card">
+        <label for="f-title">Project title</label>
+        <input id="f-title" placeholder="e.g. North pasture — winter survey">
+        <label for="f-owner">Landowner name</label>
+        <input id="f-owner" placeholder="Owner's full name">
+        <label for="f-address">Land address</label>
+        <input id="f-address" placeholder="Street address, or place name and county">
+        <div class="toolbar">
+          <button class="btn" id="btn-validate">Validate address</button>
+          <span class="hint">The address must resolve before the project can be saved.</span>
+        </div>
+        <div id="validate-out"></div>
+        <div id="save-out"></div>
+        <div class="toolbar">
+          <button class="btn gold" id="btn-save" disabled>Save project</button>
+          <button class="btn ghost" onclick="location.hash='#/'">Cancel</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Property boundary</h3>
+        <p class="hint">Click the map to select the county parcel at that point.
+        If no parcel is found there, draw the boundary as a rectangle.
+        Current limit: <strong>${state.config.maxAcres} acres</strong>
+        (planned maximum ${state.config.plannedMaxAcres} acres).</p>
+        <div id="new-map" class="map"></div>
+        <div class="map-note" id="boundary-out">No boundary selected yet.</div>
+        <div class="toolbar">
+          <button class="btn small" id="btn-draw">Draw rectangle</button>
+          <button class="btn small ghost" id="btn-clear-boundary">Clear boundary</button>
+        </div>
+      </div>
+    </div>`;
+  initNewMap();
+  $('#btn-validate').onclick = validateAddress;
+  $('#btn-draw').onclick = () => setDrawMode(true);
+  $('#btn-clear-boundary').onclick = clearBoundary;
+  $('#btn-save').onclick = saveNewProject;
+}
+
+async function validateAddress() {
+  const out = $('#validate-out');
+  const address = $('#f-address').value.trim();
+  if (!address) { out.innerHTML = '<div class="error">Enter an address first.</div>'; return; }
+  out.innerHTML = '<p class="hint">Looking up the address…</p>';
+  try {
+    const { candidates } = await api('/api/geocode', { method: 'POST', body: { address } });
+    state.validated = null;
+    out.innerHTML = `
+      <p><strong>Pick the match:</strong></p>
+      ${candidates.map((c, i) => `
+        <label style="font-weight:normal">
+          <input type="radio" name="geo-cand" value="${i}" style="width:auto">
+          ${esc(c.displayName)}
+        </label>`).join('')}
+      <p class="hint">If none of these is right, refine the address and validate again.</p>`;
+    out.querySelectorAll('input[name="geo-cand"]').forEach((r) => {
+      r.onchange = () => {
+        const c = candidates[parseInt(r.value, 10)];
+        state.validated = { displayName: c.displayName, lat: c.lat, lon: c.lon };
+        $('#save-out').innerHTML =
+          `<div class="ok-note">Address validated: ${esc(c.displayName)}</div>`;
+        if (state.map) state.map.setView([c.lat, c.lon], 14);
+        updateSaveButton();
+      };
+    });
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+function updateSaveButton() {
+  const btn = $('#btn-save');
+  if (!btn) return;
+  btn.disabled = !(state.validated && state.pickedPolygon);
+}
+
+function initNewMap() {
+  const map = L.map('new-map').setView([29.3, -103.4], 10);
+  L.tileLayer(state.config.mapTileUrl, {
+    attribution: state.config.mapAttribution, maxZoom: 19,
+  }).addTo(map);
+  state.map = map;
+  state.mapLayers = {};
+  map.on('click', async (e) => {
+    if (state.drawMode) return;
+    await pickParcel(e.latlng.lat, e.latlng.lng);
+  });
+  enableDraw(map);
+}
+
+async function pickParcel(lat, lon) {
+  const out = $('#boundary-out');
+  out.innerHTML = '<p class="hint">Looking up the parcel…</p>';
+  try {
+    const data = await api(`/api/parcels?lat=${lat}&lon=${lon}`);
+    if (!data.found) {
+      out.innerHTML = `<div class="notice">${esc(data.reason)}</div>`;
+      return;
+    }
+    const p = data.parcel;
+    setBoundary({
+      polygon: p.geometry,
+      source: `parcel:${p.propId}`,
+      parcel: { propId: p.propId, owner: p.owner, gisAcres: p.gisAcres, situsAddress: p.situsAddress },
+      acres: p.gisAcres,
+    });
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+function polygonAcresClient(ring) {
+  const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+  const kx = 111000 * Math.cos((lat0 * Math.PI) / 180);
+  const ky = 111000;
+  let a = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    a += ring[i][0] * kx * ring[i + 1][1] * ky - ring[i + 1][0] * kx * ring[i][1] * ky;
+  }
+  return Math.abs(a / 2) / 4046.8564224;
+}
+
+function setBoundary(picked) {
+  state.pickedPolygon = picked;
+  const out = $('#boundary-out');
+  const over = picked.acres > state.config.maxAcres;
+  if (state.mapLayers.boundary) state.map.removeLayer(state.mapLayers.boundary);
+  state.mapLayers.boundary = L.geoJSON(picked.polygon, {
+    style: { color: '#c0a062', weight: 4, fillOpacity: 0.08 },
+  }).addTo(state.map);
+  state.map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.2));
+  let html = '';
+  if (picked.parcel) {
+    html += `<p><strong>Parcel ${esc(picked.parcel.propId)}</strong>` +
+      (picked.parcel.owner ? ` — ${esc(picked.parcel.owner)}` : '') +
+      `<br>${Math.round(picked.acres)} acres (county GIS area)</p>`;
+  } else {
+    html += `<p><strong>Drawn boundary</strong> — ${Math.round(picked.acres)} acres</p>`;
+  }
+  if (over) {
+    html += `<div class="notice">This is ${Math.round(picked.acres)} acres — over the current ` +
+      `${state.config.maxAcres}-acre limit. Draw a smaller sub-area rectangle inside the ` +
+      `property (the planned maximum is ${state.config.plannedMaxAcres} acres).</div>`;
+    state.pickedPolygon = null;
+    if (state.mapLayers.boundary) state.map.removeLayer(state.mapLayers.boundary);
+  }
+  out.innerHTML = html;
+  updateSaveButton();
+}
+
+function clearBoundary() {
+  state.pickedPolygon = null;
+  if (state.mapLayers.boundary) { state.map.removeLayer(state.mapLayers.boundary); state.mapLayers.boundary = null; }
+  $('#boundary-out').textContent = 'No boundary selected yet.';
+  updateSaveButton();
+}
+
+function setDrawMode(on) {
+  state.drawMode = on;
+  const btn = $('#btn-draw');
+  if (btn) btn.textContent = on ? 'Drawing… click and drag on the map' : 'Draw rectangle';
+  if (state.map) state.map.getContainer().style.cursor = on ? 'crosshair' : '';
+}
+
+function enableDraw(map) {
+  map.on('mousedown', (e) => {
+    if (!state.drawMode) return;
+    map.dragging.disable();
+    state.drawStart = e.latlng;
+    if (state.drawRect) map.removeLayer(state.drawRect);
+    state.drawRect = L.rectangle([e.latlng, e.latlng], {
+      color: '#c0a062', weight: 3, fillOpacity: 0.1,
+    }).addTo(map);
+  });
+  map.on('mousemove', (e) => {
+    if (!state.drawMode || !state.drawStart || !state.drawRect) return;
+    state.drawRect.setBounds([state.drawStart, e.latlng]);
+  });
+  map.on('mouseup', (e) => {
+    if (!state.drawMode || !state.drawStart) return;
+    map.dragging.enable();
+    const a = state.drawStart;
+    const b = e.latlng;
+    state.drawStart = null;
+    setDrawMode(false);
+    if (Math.abs(a.lat - b.lat) < 0.0005 || Math.abs(a.lng - b.lng) < 0.0005) {
+      if (state.drawRect) map.removeLayer(state.drawRect);
+      return;
+    }
+    const minLat = Math.min(a.lat, b.lat), maxLat = Math.max(a.lat, b.lat);
+    const minLon = Math.min(a.lng, b.lng), maxLon = Math.max(a.lng, b.lng);
+    const polygon = {
+      type: 'Polygon',
+      coordinates: [[
+        [minLon, minLat], [maxLon, minLat], [maxLon, maxLat], [minLon, maxLat], [minLon, minLat],
+      ]],
+    };
+    if (state.drawRect) map.removeLayer(state.drawRect);
+    setBoundary({ polygon, source: 'manual-rectangle', parcel: null, acres: polygonAcresClient(polygon.coordinates[0]) });
+  });
+}
+
+async function saveNewProject() {
+  const out = $('#save-out');
+  const body = {
+    title: $('#f-title').value.trim(),
+    ownerName: $('#f-owner').value.trim(),
+    address: $('#f-address').value.trim(),
+    addressValidated: state.validated,
+    polygon: state.pickedPolygon.polygon,
+    polygonSource: state.pickedPolygon.source,
+    parcel: state.pickedPolygon.parcel,
+  };
+  try {
+    const { project } = await api('/api/projects', { method: 'POST', body });
+    location.hash = `#/project/${project.id}`;
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+// --- Project detail -------------------------------------------------------
+async function showProject(id) {
+  stopPolling();
+  const view = $('#view');
+  view.innerHTML = '<div class="loading">Loading project…</div>';
+  try {
+    state.project = (await api(`/api/projects?id=${id}`)).project;
+    state.runs = (await api(`/api/runs?projectId=${id}`)).runs;
+    state.versions = (await api('/api/versions')).versions;
+  } catch (err) {
+    view.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    return;
+  }
+  state.run = state.runs.find((r) => r.status === 'completed' && r.results)
+    || state.runs.find((r) => r.status === 'running' || r.status === 'queued')
+    || state.runs[0] || null;
+  renderProject();
+  if (state.run && (state.run.status === 'queued' || state.run.status === 'running')) {
+    startPolling();
+  }
+}
+
+function versionOptions(selectedId) {
+  return state.versions.map((v) => {
+    const tags = [
+      v.isDefault ? 'default' : '',
+      v.status === 'failed' ? 'FAILED pass bar' : '',
+      v.status === 'deprecated' ? 'deprecated' : '',
+    ].filter(Boolean).join(' · ');
+    return `<option value="${esc(v.id)}" ${v.id === selectedId ? 'selected' : ''}>` +
+      `${esc(v.label)}${tags ? ` (${esc(tags)})` : ''}</option>`;
+  }).join('');
+}
+
+function renderProject() {
+  destroyMap();
+  const p = state.project;
+  const def = state.versions.find((v) => v.isDefault);
+  const view = $('#view');
+  view.innerHTML = `
+    <p><a href="#/">← All projects</a></p>
+    <div class="card">
+      <h2>${esc(p.title)}</h2>
+      <p><strong>Owner:</strong> ${esc(p.ownerName)}<br>
+      <strong>Address:</strong> ${esc(p.addressValidated?.displayName || p.address)}<br>
+      <strong>Area:</strong> ${p.areaAcres} acres
+      ${p.parcel ? ` · Parcel ${esc(p.parcel.propId)}${p.parcel.owner ? ` — ${esc(p.parcel.owner)}` : ''}` : ''}
+      <br><strong>Boundary:</strong> ${esc(p.polygonSource)}</p>
+      <div class="toolbar">
+        <button class="btn small ghost" id="btn-edit-project">Edit details</button>
+        <button class="btn small danger" id="btn-delete-project">Delete project</button>
+      </div>
+      <div id="edit-out"></div>
+    </div>
+
+    <div class="card">
+      <h3>Analysis</h3>
+      <div class="toolbar">
+        <label for="version-select" style="margin:0">Detector version</label>
+        <select id="version-select">${versionOptions(def?.id)}</select>
+        <button class="btn small" id="btn-new-version">New version</button>
+      </div>
+      <div id="version-note"></div>
+      <div class="toolbar">
+        <button class="btn gold" id="btn-run">Run analysis</button>
+        <span class="hint">The estimate is shown before the run starts.</span>
+      </div>
+      <div id="run-out"></div>
+      <div id="run-progress"></div>
+    </div>
+
+    <div class="card">
+      <h3>Results</h3>
+      <div id="results-out"></div>
+    </div>
+
+    <div class="card">
+      <h3>Map</h3>
+      <div id="detail-map" class="map"></div>
+      <p class="map-note hint">Property outline in gold. Numbered markers are the
+      prioritised anomalies from the latest completed run. Click a marker or an
+      anomaly card to see it on the map. Locations are private — they never
+      appear in shared links.</p>
+    </div>
+
+    <div class="card">
+      <h3>Run history</h3>
+      <div id="history-out"></div>
+    </div>`;
+  renderVersionNote();
+  renderResults();
+  renderHistory();
+  initDetailMap();
+  $('#version-select').onchange = renderVersionNote;
+  $('#btn-new-version').onclick = createNewVersion;
+  $('#btn-run').onclick = previewRun;
+  $('#btn-edit-project').onclick = toggleEditProject;
+  $('#btn-delete-project').onclick = deleteProject;
+}
+
+function renderVersionNote() {
+  const sel = $('#version-select');
+  const v = state.versions.find((x) => x.id === sel.value);
+  const el = $('#version-note');
+  if (!v) { el.innerHTML = ''; return; }
+  const m = v.measured || {};
+  const perTile = (m.demFetchSecPerTile || 0) + (m.detectSecPerTile || 0) + (m.scoreSecPerTile || 0);
+  el.innerHTML = `
+    <p>${esc(v.notes || '')}</p>
+    <p class="hint">Status: ${esc(v.status)}${v.isDefault ? ' · default' : ''} ·
+    Measured time: ${perTile ? fmtDuration(perTile) + ' per 2×2 km tile' : 'not measured'} ·
+    Runs recorded: ${m.runs || 0}</p>
+    ${v.eval ? `<p class="hint">Evaluation on verified ground — Hot Springs top-20: ` +
+      `${v.eval.hotSpringsTop20Hits ?? '—'} hits (nearest ${v.eval.hotSpringsNearestM ?? '—'} m) · ` +
+      `Luna hold-out top-20: ${v.eval.lunaTop20Hits ?? '—'} hits (nearest rank ${v.eval.lunaNearestRank ?? '—'})` +
+      `${v.eval.syntheticAuc !== undefined ? ` · synthetic control AUC ${v.eval.syntheticAuc}` : ''}</p>` : ''}`;
+}
+
+async function createNewVersion() {
+  const out = $('#run-out');
+  try {
+    const { version } = await api('/api/versions', {
+      method: 'POST', body: { action: 'new' },
+    });
+    state.versions = (await api('/api/versions')).versions;
+    renderProject();
+    $('#run-out').innerHTML =
+      `<div class="ok-note">${esc(version.label)} created and set as the default. ` +
+      `Adjust the analysis, then run to measure it.</div>`;
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+async function previewRun() {
+  const out = $('#run-out');
+  const versionId = $('#version-select').value;
+  out.innerHTML = '<p class="hint">Estimating…</p>';
+  try {
+    const prev = await api('/api/runs', {
+      method: 'POST', body: { projectId: state.project.id, versionId, preview: true },
+    });
+    out.innerHTML = `
+      <div class="notice">
+        <strong>Estimated time: ${esc(prev.estimate)}</strong> — ${prev.tiles} tile${prev.tiles === 1 ? '' : 's'} ` +
+        `(${prev.tiles * 988} acres of coverage) using ${esc(prev.versionLabel)}. ` +
+        `The estimate comes from measured runtimes for this version.<br><br>
+        <button class="btn gold" id="btn-confirm-run">Start run</button>
+        <button class="btn ghost" id="btn-cancel-run">Cancel</button>
+      </div>`;
+    $('#btn-cancel-run').onclick = () => { out.innerHTML = ''; };
+    $('#btn-confirm-run').onclick = () => startRun(versionId);
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+async function startRun(versionId) {
+  const out = $('#run-out');
+  try {
+    const { run } = await api('/api/runs', {
+      method: 'POST', body: { projectId: state.project.id, versionId },
+    });
+    state.run = run;
+    state.runs = (await api(`/api/runs?projectId=${state.project.id}`)).runs;
+    out.innerHTML = `<div class="ok-note">Run queued. Estimated time: ${fmtDuration(run.estimateSec)}.</div>`;
+    renderHistory();
+    startPolling();
+  } catch (err) {
+    out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+function startPolling() {
+  stopPolling();
+  state.pollTimer = setInterval(pollRun, 5000);
+  pollRun();
+}
+
+function stopPolling() {
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+}
+
+async function pollRun() {
+  if (!state.run) { stopPolling(); return; }
+  try {
+    const { run } = await api(`/api/runs?id=${state.run.id}`);
+    state.run = run;
+    renderProgress();
+    if (run.status === 'completed' || run.status === 'failed') {
+      stopPolling();
+      state.runs = (await api(`/api/runs?projectId=${state.project.id}`)).runs;
+      renderResults();
+      renderHistory();
+      renderDetailMarkers();
+    }
+  } catch (err) {
+    // Keep polling through transient errors.
+  }
+}
+
+function renderProgress() {
+  const el = $('#run-progress');
+  const run = state.run;
+  if (!el || !run) return;
+  if (run.status === 'queued' || run.status === 'running') {
+    const pct = run.tilesTotal ? Math.round((run.tilesDone / run.tilesTotal) * 100) : 0;
+    el.innerHTML = `
+      <p>${statusBadge(run.status)} — ${esc(run.progressMessage || '')}</p>
+      <div class="progress"><div style="width:${pct}%"></div></div>
+      <p class="hint">Tiles: ${run.tilesDone} of ${run.tilesTotal} ·
+      Elapsed: ${fmtDuration(run.elapsedSec || 0)} ·
+      Estimated time remaining: ${run.etaSec !== null ? fmtDuration(run.etaSec) : '—'} ·
+      Original estimate: ${fmtDuration(run.estimateSec)} · Version: ${esc(run.versionLabel)}</p>`;
+  } else if (run.status === 'failed') {
+    el.innerHTML = `<div class="error"><strong>Run failed.</strong> ${esc(run.error || '')}</div>`;
+  } else {
+    el.innerHTML = '';
+  }
+}
+
+function renderResults() {
+  const el = $('#results-out');
+  const run = state.run;
+  if (!el) return;
+  if (!run) {
+    el.innerHTML = '<p class="hint">No runs yet. Choose a detector version and run the analysis.</p>';
+    return;
+  }
+  if (!run.results) {
+    el.innerHTML = `<p>Latest run (${esc(run.versionLabel)}, ${fmtDate(run.createdAt)}) is ` +
+      `${esc(run.status)} — results will appear here when it completes.</p>`;
+    renderProgress();
+    return;
+  }
+  const r = run.results;
+  el.innerHTML = `
+    <p>Run ${esc(run.versionLabel)} · ${fmtDate(run.finishedAt || run.createdAt)} ·
+    ${r.survivorsTotal} candidates found across ${run.tilesTotal} tile${run.tilesTotal === 1 ? '' : 's'} ·
+    analysis took ${fmtDuration(run.elapsedSec)} (estimated ${fmtDuration(run.estimateSec)}).</p>
+    <p class="hint">Every flag below is a <strong>candidate to check in person</strong>, not a confirmed site.
+    On verified ground the current detector's top-20 hit rate is 1 in 20 — most flags are natural terrain.
+    The list is prioritised so the most promising ground is visited first.</p>
+    <div class="toolbar">
+      <button class="btn" id="btn-pdf">Download PDF report</button>
+    </div>
+    ${r.anomalies.map((a) => anomalyCard(a)).join('')}`;
+  $('#btn-pdf').onclick = downloadPdf;
+}
+
+function anomalyCard(a) {
+  return `
+  <article class="anomaly" id="anomaly-${a.rank}" onclick="selectAnomaly(${a.rank})">
+    <div>
+      <figure class="thumbs" style="grid-template-columns:1fr">
+        <div>
+          <img src="${esc(a.images.medium)}" alt="Satellite view of anomaly ${a.rank}" loading="lazy">
+          <figcaption>Satellite view — 300 m across</figcaption>
+        </div>
+      </figure>
+      <figure class="thumbs">
+        <div><img src="${esc(a.images.close)}" alt="Close view" loading="lazy"><figcaption>200 m</figcaption></div>
+        <div><img src="${esc(a.images.wide)}" alt="Wide view" loading="lazy"><figcaption>1,000 m</figcaption></div>
+        <div><img src="${esc(a.images.medium)}" alt="Medium view" loading="lazy"><figcaption>300 m</figcaption></div>
+      </figure>
+    </div>
+    <div>
+      <h3>#${a.rank} — ${esc(a.reason)}</h3>
+      <dl>
+        <dt>Score</dt><dd>${a.probability !== null ? a.probability.toFixed(3) : a.score.toFixed(2)} (${esc(a.versionLabel)})</dd>
+        <dt>Size</dt><dd>${a.pixelCount} m² · ${esc(a.bboxM)}</dd>
+        <dt>Relief</dt><dd>${a.meanReliefM > 0 ? '+' : ''}${a.meanReliefM.toFixed(2)} m mean · fill ratio ${a.fillRatio.toFixed(2)} · sky-view ${a.meanSvf.toFixed(3)}</dd>
+        <dt>Position</dt><dd>${esc(a.howToFind)}</dd>
+      </dl>
+      <p><strong>Why this is an anomaly:</strong> ${esc(a.why)}</p>
+      <p><strong>How to find it:</strong> ${esc(a.howToFindDetail)}</p>
+      <p class="hint">Coordinates (in-app only): ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)}</p>
+    </div>
+  </article>`;
+}
+
+function selectAnomaly(rank) {
+  state.selectedAnomaly = rank;
+  document.querySelectorAll('.anomaly').forEach((el) => el.classList.remove('selected'));
+  const card = $(`#anomaly-${rank}`);
+  if (card) card.classList.add('selected');
+  const marker = state.mapLayers.markers?.[rank];
+  if (marker && state.map) {
+    state.map.setView(marker.getLatLng(), Math.max(state.map.getZoom(), 16));
+    marker.openPopup();
+  }
+}
+window.selectAnomaly = selectAnomaly;
+
+function renderHistory() {
+  const el = $('#history-out');
+  if (!el) return;
+  if (!state.runs.length) { el.innerHTML = '<p class="hint">No runs yet.</p>'; return; }
+  el.innerHTML = state.runs.map((r) => `
+    <div class="run-row">
+      <div>
+        <strong>${esc(r.versionLabel)}</strong> ${statusBadge(r.status)}
+        <span class="hint">· ${fmtDate(r.createdAt)} · ${r.tilesTotal} tile${r.tilesTotal === 1 ? '' : 's'} ·
+        estimated ${fmtDuration(r.estimateSec)}${r.elapsedSec ? ` · took ${fmtDuration(r.elapsedSec)}` : ''}</span>
+        ${r.error ? `<br><span style="color:var(--bad)">${esc(r.error)}</span>` : ''}
+      </div>
+      <div>
+        ${r.results ? `<button class="btn small" onclick="viewRun('${esc(r.id)}')">View results</button>` : ''}
+      </div>
+    </div>`).join('');
+}
+window.viewRun = async function (runId) {
+  const { run } = await api(`/api/runs?id=${runId}`);
+  state.run = run;
+  renderResults();
+  renderDetailMarkers();
+  renderProgress();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
+function initDetailMap() {
+  const p = state.project;
+  const map = L.map('detail-map').setView(
+    [p.addressValidated.lat, p.addressValidated.lon], 13);
+  L.tileLayer(state.config.mapTileUrl, {
+    attribution: state.config.mapAttribution, maxZoom: 19,
+  }).addTo(map);
+  state.map = map;
+  state.mapLayers = {};
+  state.mapLayers.boundary = L.geoJSON(p.polygon, {
+    style: { color: '#c0a062', weight: 4, fillOpacity: 0.08 },
+  }).addTo(map);
+  map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.15));
+  renderDetailMarkers();
+}
+
+function renderDetailMarkers() {
+  const map = state.map;
+  if (!map) return;
+  if (state.mapLayers.markerGroup) map.removeLayer(state.mapLayers.markerGroup);
+  state.mapLayers.markers = {};
+  const group = L.layerGroup();
+  const run = state.run;
+  if (run?.results?.anomalies) {
+    for (const a of run.results.anomalies) {
+      const icon = L.divIcon({
+        className: '', html: `<div class="marker-num">${a.rank}</div>`, iconSize: [26, 26],
+      });
+      const marker = L.marker([a.lat, a.lon], { icon }).addTo(group);
+      marker.bindPopup(
+        `<strong>#${a.rank} — ${esc(a.reason)}</strong><br>` +
+        `Score ${a.probability !== null ? a.probability.toFixed(3) : a.score.toFixed(2)} · ${a.pixelCount} m²<br>` +
+        `<a href="#" onclick="selectAnomaly(${a.rank}); return false;">See details</a>`);
+      marker.on('click', () => selectAnomaly(a.rank));
+      state.mapLayers.markers[a.rank] = marker;
+    }
+  }
+  state.mapLayers.markerGroup = group.addTo(map);
+}
+
+function toggleEditProject() {
+  const out = $('#edit-out');
+  const p = state.project;
+  if (out.dataset.open === '1') { out.innerHTML = ''; out.dataset.open = ''; return; }
+  out.dataset.open = '1';
+  out.innerHTML = `
+    <div class="card" style="margin-top:1em">
+      <label>Project title</label>
+      <input id="e-title" value="${esc(p.title)}">
+      <label>Landowner name</label>
+      <input id="e-owner" value="${esc(p.ownerName)}">
+      <div class="toolbar">
+        <button class="btn" id="btn-save-edit">Save changes</button>
+        <button class="btn ghost" id="btn-cancel-edit">Cancel</button>
+      </div>
+      <p class="hint">To change the address or the boundary, delete this project and create a new one — the boundary and the validated address are fixed once analysis has run, so results always match the land they were measured on.</p>
+    </div>`;
+  $('#btn-cancel-edit').onclick = () => { out.innerHTML = ''; out.dataset.open = ''; };
+  $('#btn-save-edit').onclick = async () => {
+    try {
+      const { project } = await api(`/api/projects?id=${p.id}`, {
+        method: 'PATCH',
+        body: { title: $('#e-title').value.trim(), ownerName: $('#e-owner').value.trim() },
+      });
+      state.project = project;
+      renderProject();
+    } catch (err) {
+      out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    }
+  };
+}
+
+async function deleteProject() {
+  if (!confirm(`Delete project "${state.project.title}" and all of its runs? This cannot be undone.`)) return;
+  try {
+    await api(`/api/projects?id=${state.project.id}`, { method: 'DELETE' });
+    location.hash = '#/';
+  } catch (err) {
+    $('#edit-out').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }
+}
+
+// --- PDF report -----------------------------------------------------------
+async function imageToDataUrl(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`image fetch failed (${res.status})`);
+  const blob = await res.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('could not read image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function downloadPdf() {
+  const run = state.run;
+  const p = state.project;
+  const r = run.results;
+  const btn = $('#btn-pdf');
+  btn.disabled = true;
+  btn.textContent = 'Generating PDF…';
+  try {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+    const W = 612, M = 48;
+    let y = M;
+    const line = (text, size = 11, gap = 16, bold = false) => {
+      doc.setFont('times', bold ? 'bold' : 'normal');
+      doc.setFontSize(size);
+      const lines = doc.splitTextToSize(text, W - 2 * M);
+      for (const ln of lines) {
+        if (y > 742) { doc.addPage(); y = M; }
+        doc.text(ln, M, y);
+        y += gap;
+      }
+    };
+    doc.setFont('times', 'bold');
+    doc.setFontSize(20);
+    doc.text(`${state.config.projectName} — Field Report`, M, y);
+    y += 30;
+    line(`Project: ${p.title}`, 13, 18, true);
+    line(`Landowner: ${p.ownerName}`);
+    line(`Address: ${p.addressValidated?.displayName || p.address}`);
+    line(`Area: ${p.areaAcres} acres${p.parcel ? ` · Parcel ${p.parcel.propId}` : ''}`);
+    line(`Detector version: ${run.versionLabel} · Run: ${fmtDate(run.finishedAt || run.createdAt)}`);
+    line(`Candidates found: ${r.survivorsTotal} across ${run.tilesTotal} tile(s). Analysis took ${fmtDuration(run.elapsedSec)}.`);
+    y += 6;
+    line('How to use this report', 12, 16, true);
+    line('Every item below is a candidate to check in person, not a confirmed site. On verified ground the current detector\'s top-20 hit rate is 1 in 20 — most flags are natural terrain. Visit the highest-ranked items first. Coordinates in this report are private: do not publish or share this report outside the project.');
+    for (const a of r.anomalies) {
+      doc.addPage();
+      y = M;
+      line(`#${a.rank} — ${a.reason}`, 14, 20, true);
+      line(`Score: ${a.probability !== null ? a.probability.toFixed(3) : a.score.toFixed(2)} (${run.versionLabel}) · Size: ${a.pixelCount} m² (${a.bboxM}) · Mean relief: ${a.meanReliefM > 0 ? '+' : ''}${a.meanReliefM.toFixed(2)} m · Fill ratio: ${a.fillRatio.toFixed(2)} · Sky-view factor: ${a.meanSvf.toFixed(3)}`);
+      line(`Why this is an anomaly: ${a.why}`);
+      line(`How to find it: ${a.howToFindDetail}`);
+      line(`Coordinates: ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)} (private — do not publish)`);
+      for (const [label, widthM] of [['Close view (200 m across)', 200], ['Medium view (300 m across)', 300], ['Wide view (1,000 m across)', 1000]]) {
+        try {
+          const dataUrl = await imageToDataUrl(`/api/image?lat=${a.lat}&lon=${a.lon}&width=${widthM}&size=400`);
+          if (y > 560) { doc.addPage(); y = M; }
+          doc.addImage(dataUrl, 'JPEG', M, y, 180, 180);
+          doc.setFont('times', 'normal');
+          doc.setFontSize(9);
+          doc.text(label, M + 190, y + 90);
+          y += 195;
+        } catch {
+          line(`[${label} image unavailable]`, 10, 14);
+        }
+      }
+    }
+    doc.save(`${p.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-field-report.pdf`);
+  } catch (err) {
+    alert(`PDF generation failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Download PDF report';
+  }
+}
+
+document.addEventListener('DOMContentLoaded', boot);

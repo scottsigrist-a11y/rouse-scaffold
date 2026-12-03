@@ -1,0 +1,16 @@
+[Unit]
+Description=Rouse VM poller (land analysis job runner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hatch
+WorkingDirectory=/home/hatch/workspace/rouse-scaffold/poller
+ExecStart=/home/hatch/workspace/rouse-scaffold/poller/run-poller.sh
+Restart=on-failure
+RestartSec=10
+Environment=HOME=/home/hatch
+
+[Install]
+WantedBy=default.target
