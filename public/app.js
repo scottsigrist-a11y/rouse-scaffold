@@ -13,6 +13,7 @@ const state = {
   pollTimer: null,
   map: null,
   terrainHandle: null, // live 3D terrain view, if loaded
+  water: null, // water layer state (see the Water section), or null
   mapLayers: {},
   drawMode: false,
   drawStart: null,
@@ -158,6 +159,7 @@ function destroyMap() {
 // --- Project list ---------------------------------------------------------
 async function showList() {
   stopPolling();
+  destroyWater();
   destroyMap();
   destroyTerrain();
   const view = $('#view');
@@ -258,6 +260,7 @@ function defaultVersionLabel() {
 // --- FAQ ------------------------------------------------------------------
 function showFaq() {
   stopPolling();
+  destroyWater();
   destroyMap();
   destroyTerrain();
   const view = $('#view');
@@ -279,6 +282,7 @@ function showFaq() {
 // --- New project ----------------------------------------------------------
 function showNew() {
   stopPolling();
+  destroyWater();
   destroyMap();
   destroyTerrain();
   state.pickedPolygon = null;
@@ -608,6 +612,7 @@ function versionOptions(selectedId) {
 }
 
 function renderProject() {
+  destroyWater();
   destroyMap();
   const p = state.project;
   const def = state.versions.find((v) => v.isDefault);
@@ -670,6 +675,70 @@ function renderProject() {
     </div>
 
     <div class="card">
+      <h3>Water</h3>
+      <p class="hint">A planning-grade water layer on the same elevation data as the
+      3D terrain. <strong>Watershed</strong> runs water from sources you place
+      on the map and watches it follow the ground; <strong>Water level</strong>
+      raises a flat water plane over everything below it. The brush reshapes
+      the ground the water model sees — it does not change the 3D view.
+      Flow follows steepest descent on the elevation grid, so results are
+      only as accurate as the grid.
+      <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
+      <div class="toolbar">
+        <button class="btn small" id="btn-water-off">Off</button>
+        <button class="btn small" id="btn-water-shed">Watershed</button>
+        <button class="btn small" id="btn-water-level">Water level</button>
+        <span id="water-status" class="hint"></span>
+      </div>
+      <div id="water-watershed" style="display:none">
+        <div class="toolbar">
+          <label for="water-gpm" style="margin:0">Flow per source (GPM)</label>
+          <input type="number" id="water-gpm" value="10" min="0" step="1" style="width:80px">
+          <label style="margin:0">Time scale</label>
+          <button class="btn small" data-ts="2">2×</button>
+          <button class="btn small" data-ts="5">5×</button>
+          <button class="btn small" data-ts="10">10×</button>
+          <button class="btn small" data-ts="20">20×</button>
+          <button class="btn small gold" id="btn-water-run">Run</button>
+          <button class="btn small ghost" id="btn-water-reset">Reset water</button>
+        </div>
+        <div class="toolbar">
+          <label for="water-inf" style="margin:0">Infiltration (mm/hr)</label>
+          <input type="number" id="water-inf" value="0" min="0" step="0.5" style="width:70px">
+          <label for="water-evap" style="margin:0">Evaporation (mm/hr)</label>
+          <input type="number" id="water-evap" value="0" min="0" step="0.5" style="width:70px">
+        </div>
+        <p class="hint">Click the property map to add a water source at that spot.
+        1× means one simulated minute per real second.</p>
+        <div id="water-sources"></div>
+      </div>
+      <div id="water-level-panel" style="display:none">
+        <div class="toolbar">
+          <label for="water-level-range" style="margin:0">Water level</label>
+          <input type="range" id="water-level-range" step="0.5" style="width:220px">
+          <span id="water-level-val"></span>
+        </div>
+        <p class="hint">Everything below the level floods. The slider runs from the
+        lowest to the highest ground on the property.</p>
+      </div>
+      <div class="toolbar">
+        <label style="margin:0">Brush</label>
+        <label for="water-brush-r" style="margin:0">Radius (m)</label>
+        <input type="number" id="water-brush-r" value="15" min="1" step="1" style="width:70px">
+        <label for="water-brush-d" style="margin:0">Raise / lower (m)</label>
+        <input type="number" id="water-brush-d" value="0.5" min="0.05" step="0.05" style="width:70px">
+        <button class="btn small" id="btn-brush-up">Raise ground</button>
+        <button class="btn small" id="btn-brush-down">Lower ground</button>
+        <span id="water-brush-status" class="hint"></span>
+      </div>
+      <p class="hint">Click the map with the brush armed to reshape the ground there.
+      After any brush stroke the watershed simulation restarts — it is built
+      on the ground as it was when it started.</p>
+      <div id="water-stats" class="hint"></div>
+      <div id="water-terrain" class="hint"></div>
+    </div>
+
+    <div class="card">
       <h3>Results</h3>
       <div id="results-out"></div>
     </div>
@@ -700,6 +769,7 @@ function renderProject() {
   renderHistory();
   initDetailMap();
   wireTerrain3D();
+  wireWater();
   $('#version-select').onchange = renderVersionNote;
   $('#btn-new-version').onclick = createNewVersion;
   $('#btn-run').onclick = previewRun;
@@ -1062,6 +1132,344 @@ function destroyTerrain() {
   state.terrainHandle = null;
 }
 
+// --- Water layer ----------------------------------------------------------
+// Planning-grade watershed + water-level simulation on the same elevation
+// grid as the 3D terrain (window.RouseWater, public/water-sim.js). The
+// water is drawn on the 2D map as a blue image overlay, re-rendered from
+// the simulation's depth grid (Watershed) or the level plane (Water
+// level). The brush reshapes the water model's copy of the ground; the
+// 3D view keeps rendering the original land.
+function ensureWater() {
+  if (!state.water) {
+    state.water = {
+      mode: 'off', grid: null, originalElev: null, sim: null,
+      running: false, timer: null, gpm: 10, timeScale: 5,
+      levelM: null, levelTouched: false,
+      brushRadius: 15, brushDelta: 0.5, brushArm: 0, // 0 off, +1 raise, -1 lower
+      sources: [], // {lat, lon, gpm}
+      overlay: null, overlayCanvas: null, sourceMarkers: [],
+    };
+  }
+  return state.water;
+}
+
+function destroyWater() {
+  const w = state.water;
+  if (!w) return;
+  if (w.timer) clearInterval(w.timer);
+  if (w.overlay && state.map) { try { state.map.removeLayer(w.overlay); } catch { /* map going away */ } }
+  if (w.sourceMarkers) w.sourceMarkers.forEach((m) => { if (state.map) { try { state.map.removeLayer(m); } catch { /* map going away */ } } });
+  state.water = null;
+}
+
+async function ensureWaterGrid() {
+  const w = ensureWater();
+  if (w.grid) return w.grid;
+  if (!window.RouseTerrain3D?.getWaterGrid) throw new Error('the elevation loader failed to load — reload the page');
+  if (!window.RouseWater) throw new Error('the water engine failed to load — reload the page');
+  const status = $('#water-status');
+  if (status) status.textContent = 'Loading elevation data…';
+  w.grid = await window.RouseTerrain3D.getWaterGrid(bboxOfPolygon(state.project.polygon));
+  w.originalElev = Float32Array.from(w.grid.elev);
+  const range = $('#water-level-range');
+  if (range) {
+    range.min = Math.floor(w.grid.min);
+    range.max = Math.ceil(w.grid.max);
+    range.value = (Math.round(w.grid.mean * 2) / 2).toFixed(1);
+    w.levelM = parseFloat(range.value);
+    const val = $('#water-level-val');
+    if (val) val.textContent = `${w.levelM.toFixed(1)} m · ${(w.levelM * 3.28084).toFixed(0)} ft`;
+  }
+  if (status) status.textContent = '';
+  return w.grid;
+}
+
+function waterLossRates() {
+  return {
+    infiltrationMmHr: parseFloat($('#water-inf')?.value) || 0,
+    evaporationMmHr: parseFloat($('#water-evap')?.value) || 0,
+  };
+}
+
+// (Re)build the simulation on the ground as it is now. The flow
+// directions and depression storage are computed at creation, so a
+// brush stroke that reshapes the ground needs a fresh simulation —
+// the sources survive, the water on the ground does not.
+function recreateSim() {
+  const w = state.water;
+  if (!w || !w.grid || !window.RouseWater) return;
+  const rates = waterLossRates();
+  w.sim = window.RouseWater.createSimulation(w.grid, rates);
+  w.sim.setTimeScale(w.timeScale);
+  for (const s of w.sources) w.sim.addSource(s.lat, s.lon, s.gpm);
+}
+
+function setWaterMode(mode) {
+  const w = ensureWater();
+  if (w.timer) { clearInterval(w.timer); w.timer = null; }
+  w.running = false;
+  const runBtn = $('#btn-water-run');
+  if (runBtn) runBtn.textContent = 'Run';
+  w.mode = mode;
+  const setBtn = (el, on) => { if (el) el.className = 'btn small' + (on ? ' gold' : ''); };
+  setBtn($('#btn-water-off'), mode === 'off');
+  setBtn($('#btn-water-shed'), mode === 'watershed');
+  setBtn($('#btn-water-level'), mode === 'level');
+  $('#water-watershed').style.display = mode === 'watershed' ? 'block' : 'none';
+  $('#water-level-panel').style.display = mode === 'level' ? 'block' : 'none';
+  if (mode === 'off') {
+    clearWaterOverlay();
+    updateWaterStats();
+    return;
+  }
+  ensureWaterGrid().then(() => {
+    if (mode === 'level') renderLevelOverlay();
+    else if (mode === 'watershed' && w.sim) renderWaterOverlay();
+    updateWaterStats();
+  }).catch((err) => {
+    const status = $('#water-status');
+    if (status) status.textContent = `Could not load the water layer: ${err.message}`;
+  });
+}
+
+function waterMapClick(latlng) {
+  const w = state.water;
+  if (!w || w.mode === 'off' || !w.grid || !window.RouseWater) return;
+  if (w.brushArm !== 0) {
+    const res = window.RouseWater.applyBrush(w.grid, latlng.lat, latlng.lng, w.brushRadius, w.brushArm * w.brushDelta);
+    const bs = $('#water-brush-status');
+    if (res.cutM3 === 0 && res.fillM3 === 0) {
+      if (bs) bs.textContent = 'Brush missed the grid — try nearer the property.';
+      return;
+    }
+    if (bs) bs.textContent = `Brush: +${res.fillM3.toFixed(1)} m³ raised, ${res.cutM3.toFixed(1)} m³ cut.`;
+    if (w.sim) recreateSim();
+    if (w.mode === 'level') renderLevelOverlay();
+    else if (w.sim) renderWaterOverlay();
+    updateWaterStats();
+    updateTerrainReadout();
+    return;
+  }
+  if (w.mode === 'watershed') {
+    const gpm = parseFloat($('#water-gpm')?.value) || 10;
+    w.sources.push({ lat: latlng.lat, lon: latlng.lng, gpm });
+    if (!w.sim) recreateSim();
+    else w.sim.addSource(latlng.lat, latlng.lng, gpm);
+    addSourceMarker(latlng.lat, latlng.lng, gpm);
+    renderSourceList();
+    if (w.sim) renderWaterOverlay();
+    updateWaterStats();
+  }
+}
+
+function addSourceMarker(lat, lon, gpm) {
+  const w = state.water;
+  if (!state.map) return;
+  const m = L.circleMarker([lat, lon], { radius: 6, color: '#1d4ed8', weight: 2, fillColor: '#3b82f6', fillOpacity: 0.9 }).addTo(state.map);
+  m.bindPopup(`Water source — ${gpm} GPM`);
+  w.sourceMarkers.push(m);
+}
+
+function renderSourceList() {
+  const w = state.water;
+  const el = $('#water-sources');
+  if (!el || !w) return;
+  if (!w.sources.length) { el.innerHTML = '<p class="hint">No sources yet — click the map to add one.</p>'; return; }
+  el.innerHTML = w.sources.map((s, i) =>
+    `<p class="hint">#${i + 1} — ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)} · ${s.gpm} GPM ` +
+    `<button class="btn small ghost" data-src="${i}">Remove</button></p>`).join('') +
+    ` <button class="btn small ghost" id="btn-water-clear-src">Clear sources</button>`;
+  el.querySelectorAll('[data-src]').forEach((b) => {
+    b.onclick = () => removeWaterSource(parseInt(b.dataset.src, 10));
+  });
+  const clr = $('#btn-water-clear-src');
+  if (clr) clr.onclick = () => {
+    w.sources = [];
+    if (w.sim) recreateSim();
+    w.sourceMarkers.forEach((m) => { try { state.map.removeLayer(m); } catch { /* map going away */ } });
+    w.sourceMarkers = [];
+    renderSourceList();
+    clearWaterOverlay();
+    updateWaterStats();
+  };
+}
+
+function removeWaterSource(i) {
+  const w = state.water;
+  w.sources.splice(i, 1);
+  if (w.sim) recreateSim();
+  const m = w.sourceMarkers.splice(i, 1)[0];
+  if (m && state.map) { try { state.map.removeLayer(m); } catch { /* map going away */ } }
+  renderSourceList();
+  if (w.sim) renderWaterOverlay();
+  updateWaterStats();
+}
+
+function depthCanvas(depths) {
+  const w = state.water;
+  const g = w.grid;
+  const canvas = w.overlayCanvas || (w.overlayCanvas = document.createElement('canvas'));
+  canvas.width = g.width;
+  canvas.height = g.height;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(g.width, g.height);
+  for (let i = 0; i < depths.length; i++) {
+    const d = depths[i];
+    const o = i * 4;
+    if (d > 0.001) {
+      const a = Math.min(0.8, 0.12 + d * 0.8);
+      img.data[o] = 29; img.data[o + 1] = 78; img.data[o + 2] = 216;
+      img.data[o + 3] = Math.round(a * 255);
+    } else {
+      img.data[o + 3] = 0;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function showWaterOverlay(depths) {
+  const w = state.water;
+  if (!w || !w.grid || !state.map) return;
+  const canvas = depthCanvas(depths);
+  const bounds = [[w.grid.minLat, w.grid.minLon], [w.grid.maxLat, w.grid.maxLon]];
+  if (!w.overlay) {
+    w.overlay = L.imageOverlay(canvas.toDataURL(), bounds, { opacity: 1, interactive: false }).addTo(state.map);
+  } else {
+    w.overlay.setUrl(canvas.toDataURL());
+    w.overlay.setBounds(bounds);
+  }
+}
+
+function clearWaterOverlay() {
+  const w = state.water;
+  if (!w) return;
+  if (w.overlay && state.map) { try { state.map.removeLayer(w.overlay); } catch { /* map going away */ } }
+  w.overlay = null;
+}
+
+function renderWaterOverlay() {
+  const w = state.water;
+  if (!w || !w.sim) return;
+  showWaterOverlay(w.sim.depthGrid());
+}
+
+function renderLevelOverlay() {
+  const w = state.water;
+  if (!w || !w.grid || w.levelM === null || w.levelM === undefined) return;
+  const depths = new Float32Array(w.grid.elev.length);
+  for (let i = 0; i < depths.length; i++) {
+    depths[i] = Math.max(0, w.levelM - w.grid.elev[i]);
+  }
+  showWaterOverlay(depths);
+}
+
+function waterTick() {
+  const w = state.water;
+  if (!w || !w.sim) return;
+  w.sim.step(1); // 1 real second = timeScale simulated minutes
+  renderWaterOverlay();
+  updateWaterStats();
+}
+
+function updateWaterStats() {
+  const w = state.water;
+  const el = $('#water-stats');
+  if (!el) return;
+  if (!w || w.mode === 'off' || !w.grid) { el.textContent = ''; return; }
+  if (w.mode === 'level') {
+    const ls = window.RouseWater.levelStats(w.grid, w.levelM);
+    el.textContent = `Water level ${w.levelM.toFixed(1)} m (${(w.levelM * 3.28084).toFixed(0)} ft) — ` +
+      `flooded ${ls.floodedAreaAcres.toFixed(1)} acres (${ls.floodedCells} cells), ` +
+      `${ls.volumeM3.toFixed(0)} m³ (${Math.round(ls.volumeGal).toLocaleString()} gal), ` +
+      `max depth ${ls.maxDepthM.toFixed(2)} m.`;
+    return;
+  }
+  if (!w.sim) { el.textContent = w.sources.length ? '' : 'No sources yet — click the map to add one, then Run.'; return; }
+  const s = w.sim.stats();
+  el.textContent = `Sim time ${Math.round(s.simMinutes)} min · wet ${s.wetAreaAcres.toFixed(2)} acres · ` +
+    `on the ground ${s.totalVolumeM3.toFixed(1)} m³ (${Math.round(s.totalVolumeGal).toLocaleString()} gal) · ` +
+    `outflow ${s.outflowM3.toFixed(1)} m³ · max depth ${(s.maxDepthM * 1000).toFixed(0)} mm.`;
+}
+
+function updateTerrainReadout() {
+  const w = state.water;
+  const el = $('#water-terrain');
+  if (!el) return;
+  if (!w || !w.grid || !w.originalElev) { el.textContent = ''; return; }
+  const d = window.RouseWater.terrainDelta(w.originalElev, w.grid);
+  if (d.cutM3 === 0 && d.fillM3 === 0) { el.textContent = ''; return; }
+  el.textContent = `Ground reshaped — cut ${d.cutM3.toFixed(1)} m³ (${d.cutYd3.toFixed(1)} yd³), ` +
+    `fill ${d.fillM3.toFixed(1)} m³ (${d.fillYd3.toFixed(1)} yd³), net ${d.netM3.toFixed(1)} m³.`;
+}
+
+function armBrush(dir) {
+  const w = ensureWater();
+  w.brushArm = w.brushArm === dir ? 0 : dir;
+  const up = $('#btn-brush-up'), down = $('#btn-brush-down');
+  if (up) up.className = 'btn small' + (w.brushArm === 1 ? ' gold' : '');
+  if (down) down.className = 'btn small' + (w.brushArm === -1 ? ' gold' : '');
+  const bs = $('#water-brush-status');
+  if (bs) bs.textContent = w.brushArm === 0 ? '' : (w.brushArm === 1 ? 'Raise armed — click the map.' : 'Lower armed — click the map.');
+}
+
+function wireWater() {
+  ensureWater();
+  $('#btn-water-off').onclick = () => setWaterMode('off');
+  $('#btn-water-shed').onclick = () => setWaterMode('watershed');
+  $('#btn-water-level').onclick = () => setWaterMode('level');
+  document.querySelectorAll('#water-watershed [data-ts]').forEach((b) => {
+    b.onclick = () => {
+      const w = ensureWater();
+      w.timeScale = parseInt(b.dataset.ts, 10);
+      if (w.sim) w.sim.setTimeScale(w.timeScale);
+      document.querySelectorAll('#water-watershed [data-ts]').forEach((x) => { x.className = 'btn small' + (x === b ? ' gold' : ''); });
+    };
+  });
+  document.querySelector('#water-watershed [data-ts="5"]')?.classList.add('gold');
+  $('#btn-water-run').onclick = () => {
+    const w = ensureWater();
+    if (!w.grid) { setWaterMode('watershed'); return; }
+    if (!w.sim) recreateSim();
+    if (w.running) {
+      clearInterval(w.timer); w.timer = null; w.running = false;
+      $('#btn-water-run').textContent = 'Run';
+    } else {
+      w.timer = setInterval(waterTick, 1000);
+      w.running = true;
+      $('#btn-water-run').textContent = 'Pause';
+    }
+  };
+  $('#btn-water-reset').onclick = () => {
+    const w = ensureWater();
+    if (w.timer) { clearInterval(w.timer); w.timer = null; }
+    w.running = false;
+    $('#btn-water-run').textContent = 'Run';
+    if (w.sim) w.sim.reset();
+    clearWaterOverlay();
+    updateWaterStats();
+  };
+  $('#water-inf').onchange = () => { if (state.water?.sim) recreateSim(); };
+  $('#water-evap').onchange = () => { if (state.water?.sim) recreateSim(); };
+  const range = $('#water-level-range');
+  range.oninput = () => {
+    const w = ensureWater();
+    w.levelM = parseFloat(range.value);
+    w.levelTouched = true;
+    const val = $('#water-level-val');
+    if (val) val.textContent = `${w.levelM.toFixed(1)} m · ${(w.levelM * 3.28084).toFixed(0)} ft`;
+    renderLevelOverlay();
+    updateWaterStats();
+  };
+  $('#btn-brush-up').onclick = () => armBrush(1);
+  $('#btn-brush-down').onclick = () => armBrush(-1);
+  $('#water-gpm').onchange = () => { const w = ensureWater(); w.gpm = parseFloat($('#water-gpm').value) || 10; };
+  $('#water-brush-r').onchange = () => { const w = ensureWater(); w.brushRadius = Math.max(1, parseFloat($('#water-brush-r').value) || 15); };
+  $('#water-brush-d').onchange = () => { const w = ensureWater(); w.brushDelta = Math.max(0.05, parseFloat($('#water-brush-d').value) || 0.5); };
+  renderSourceList();
+  updateWaterStats();
+}
+
 function initDetailMap() {
   const p = state.project;
   const map = L.map('detail-map').setView(
@@ -1087,8 +1495,12 @@ function initDetailMap() {
   }).addTo(map);
   state.mapLayers.boundary.bringToFront();
   renderBoundaryLabels();
-  map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.15));
+  map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.25));
   renderDetailMarkers();
+  // Water layer clicks: add a source, or apply the brush, when the
+  // water layer is on. Clicking a numbered badge still opens its popup —
+  // markers do not bubble their clicks to the map.
+  map.on('click', (e) => waterMapClick(e.latlng));
 }
 
 // Corner GPS + elevation labels and side-length labels for the boundary.
@@ -1104,18 +1516,17 @@ function renderBoundaryLabels() {
     const last = ring[ring.length - 1];
     if (last[0] === ring[0][0] && last[1] === ring[0][1]) ring.pop();
   }
-  // Corners sit just INSIDE the boundary, sides just OUTSIDE it, so the
-  // two sets of labels can never sit on the same line and collide. Both
-  // are shifted in screen pixels (not metres — a metre offset is a few
-  // pixels at this zoom and the line still crosses the label): corners
-  // are pushed sideways, away from the vertical line through the vertex,
-  // and sides are pushed straight out from their edge.
+  // Corners sit just OUTSIDE the boundary (above the top edge, below
+  // the bottom edge), on a different band from the side labels, and
+  // pushed sideways away from the vertical line through the vertex — so
+  // no line passes through them and they never cover a badge inside
+  // the property. Sides sit just OUTSIDE their edge too, at the midpoint.
   const centroid = ring.reduce((c, [lon, lat]) => ({ lon: c.lon + lon / ring.length, lat: c.lat + lat / ring.length }), { lon: 0, lat: 0 });
   const cornerTips = [];
   ring.forEach(([lon, lat]) => {
     const tip = L.tooltip({
       permanent: true,
-      direction: lat > centroid.lat ? 'bottom' : 'top',
+      direction: lat > centroid.lat ? 'top' : 'bottom',
       offset: L.point(lon < centroid.lon ? 90 : -90, 0),
       className: 'boundary-label', interactive: false,
     })
@@ -1354,6 +1765,42 @@ async function downloadPdf() {
         } catch {
           line(`[${label} image unavailable]`, 10, 14);
         }
+      }
+    }
+    // Water — the water layer as set, with statistics and projections.
+    // Only printed when the water layer was actually used on this visit.
+    const w = state.water;
+    if (w && w.grid && window.RouseWater) {
+      const td = window.RouseWater.terrainDelta(w.originalElev, w.grid);
+      const terrainTouched = td.cutM3 + td.fillM3 > 0;
+      if (w.sources.length || w.levelTouched || terrainTouched) {
+        const rates = {
+          infiltrationMmHr: parseFloat($('#water-inf')?.value) || 0,
+          evaporationMmHr: parseFloat($('#water-evap')?.value) || 0,
+        };
+        const rep = window.RouseWater.buildReport(w.grid, w.originalElev, w.sim || null, w.mode === 'level' ? w.levelM : null, {
+          ...rates,
+          cellSizeM: w.grid.cellSizeM,
+        });
+        doc.addPage();
+        y = M;
+        line('Water — as set', 14, 20, true);
+        line(`Mode: ${w.mode === 'level' ? `water level ${w.levelM.toFixed(1)} m (${(w.levelM * 3.28084).toFixed(0)} ft)` : `watershed${w.sim ? `, ${w.sources.length} source(s) at ${w.sources.map((s) => `${s.gpm} GPM`).join(', ')}` : ''}`}`);
+        line(`Assumptions: ${rep.assumptions.statement} Infiltration ${rep.assumptions.infiltrationMmHr} mm/hr, evaporation ${rep.assumptions.evaporationMmHr} mm/hr, cell ${rep.assumptions.cellSizeM.toFixed(1)} m. ${rep.assumptions.timeBase}.`);
+        line(`Coverage: ${rep.coverage.wetAreaAcres.toFixed(2)} acres wet, ${rep.coverage.volumeM3.toFixed(1)} m³ (${Math.round(rep.coverage.volumeGal).toLocaleString()} gal), max depth ${rep.coverage.maxDepthM.toFixed(2)} m (${rep.coverage.maxDepthFt.toFixed(1)} ft).`);
+        if (rep.flow) {
+          line(`Flow: outflow ${rep.flow.outflowM3.toFixed(1)} m³ (${Math.round(rep.flow.outflowGal).toLocaleString()} gal). Sources: ${rep.flow.sources.map((s) => `${s.gpm} GPM, ${Math.round(s.totalGal).toLocaleString()} gal delivered`).join('; ') || 'none'}.`);
+        }
+        if (rep.terrain && terrainTouched) {
+          line(`Ground reshaped: cut ${rep.terrain.cutM3.toFixed(1)} m³ (${rep.terrain.cutYd3.toFixed(1)} yd³), fill ${rep.terrain.fillM3.toFixed(1)} m³ (${rep.terrain.fillYd3.toFixed(1)} yd³), net ${rep.terrain.netM3.toFixed(1)} m³ — about ${rep.terrain.truckloadsAt10Yd3} truckloads at 10 yd³ each.`);
+        }
+        if (rep.projections) {
+          line('Projections — if every source runs continuously:', 12, 16, true);
+          for (const pr of rep.projections) {
+            line(`${pr.years} year${pr.years > 1 ? 's' : ''}: ${Math.round(pr.cumulativeGal).toLocaleString()} gallons delivered. ${pr.equilibriumNote}`);
+          }
+        }
+        y += 6;
       }
     }
     // Field guide — the same FAQ as the in-app page, so it travels with

@@ -214,16 +214,10 @@
     return points.map(function (p) { return sampleElev(g, p.lon, p.lat); });
   }
 
-  async function load(container, opts) {
-    if (!window.THREE || !window.THREE.OrbitControls) {
-      throw new Error('the 3D library failed to load — check your connection and try again');
-    }
-    var THREE = window.THREE;
-    var ex = opts.exaggeration || 4;
-
-    // Expand the project bbox for context, with a minimum span so small
-    // projects still show the surrounding land.
-    var b = opts.bbox;
+  // Expand a project bbox for context, with a minimum span so small
+  // projects still show the surrounding land. The 3D view and the water
+  // layer share this expansion, so their grids line up exactly.
+  function expandBbox(b) {
     var latC = (b.minLat + b.maxLat) / 2;
     var lonC = (b.minLon + b.maxLon) / 2;
     var kx = METERS_PER_DEG_LAT * Math.cos((latC * Math.PI) / 180);
@@ -232,10 +226,56 @@
     var spanLonM = Math.max((b.maxLon - b.minLon) * kx, 2500);
     var padLat = (spanLatM * 0.3) / ky;
     var padLon = (spanLonM * 0.3) / kx;
-    var eb = {
+    return {
       minLat: b.minLat - padLat, maxLat: b.maxLat + padLat,
       minLon: b.minLon - padLon, maxLon: b.maxLon + padLon,
     };
+  }
+
+  // One elevation grid per project bbox, fetched once and shared by the
+  // 3D view and the water layer. The grid is row 0 = north.
+  var gridCache = null;
+  async function ensureGrid(bbox) {
+    var eb = expandBbox(bbox);
+    var key = [eb.minLon, eb.minLat, eb.maxLon, eb.maxLat].join(',');
+    if (gridCache && gridCache.key === key) return gridCache;
+    var g = downsample(await fetchGrid(eb));
+    gridCache = { key: key, grid: g, eb: eb };
+    return gridCache;
+  }
+
+  // The elevation grid in the water layer's contract
+  // ({elev, width, height, cellSizeM, minLon, maxLon, minLat, maxLat,
+  // min, max, mean}, row 0 = north). The elevations are a COPY, so the
+  // water layer's brush can reshape the ground without touching the
+  // grid the 3D view renders from. cellSizeM is the mean of the
+  // east-west and north-south cell sizes (the cells are square in
+  // degrees, not in metres, at this latitude).
+  async function getWaterGrid(bbox) {
+    var eg = await ensureGrid(bbox);
+    var g = eg.grid, b = eg.eb;
+    var latC = (b.minLat + b.maxLat) / 2;
+    var kx = METERS_PER_DEG_LAT * Math.cos((latC * Math.PI) / 180);
+    var cellXM = ((b.maxLon - b.minLon) * kx) / g.width;
+    var cellYM = ((b.maxLat - b.minLat) * METERS_PER_DEG_LAT) / g.height;
+    return {
+      elev: Float32Array.from(g.grid), width: g.width, height: g.height,
+      cellSizeM: (cellXM + cellYM) / 2,
+      minLon: b.minLon, maxLon: b.maxLon, minLat: b.minLat, maxLat: b.maxLat,
+      min: g.min, max: g.max, mean: g.mean,
+    };
+  }
+
+  async function load(container, opts) {
+    if (!window.THREE || !window.THREE.OrbitControls) {
+      throw new Error('the 3D library failed to load — check your connection and try again');
+    }
+    var THREE = window.THREE;
+    var ex = opts.exaggeration || 4;
+
+    setStatus(opts, 'Loading elevation data…');
+    var eg = await ensureGrid(opts.bbox);
+    var g = eg.grid, eb = eg.eb;
     var gridLatC = (eb.minLat + eb.maxLat) / 2;
     var gridLonC = (eb.minLon + eb.maxLon) / 2;
     var gkx = METERS_PER_DEG_LAT * Math.cos((gridLatC * Math.PI) / 180);
@@ -243,9 +283,6 @@
     var widthM = (eb.maxLon - eb.minLon) * gkx;
     var heightM = (eb.maxLat - eb.minLat) * gky;
     var spanM = Math.max(widthM, heightM);
-
-    setStatus(opts, 'Loading elevation data…');
-    var g = downsample(await fetchGrid(eb));
 
     // Scene, camera, lights.
     var renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -568,5 +605,5 @@
     };
   }
 
-  window.RouseTerrain3D = { load: load, sampleElevations: sampleElevations };
+  window.RouseTerrain3D = { load: load, sampleElevations: sampleElevations, getWaterGrid: getWaterGrid };
 })();
