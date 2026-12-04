@@ -1166,8 +1166,10 @@ function renderDetailMarkers() {
   const group = L.layerGroup();
   const run = state.run;
   const ringLats = state.project?.polygon?.coordinates?.[0]?.map(([, lat]) => lat) || [];
+  const ringLons = state.project?.polygon?.coordinates?.[0]?.map(([lon]) => lon) || [];
   const topLat = ringLats.length ? Math.max(...ringLats) : 0;
   const botLat = ringLats.length ? Math.min(...ringLats) : 0;
+  const cenLon = ringLons.length ? (Math.min(...ringLons) + Math.max(...ringLons)) / 2 : 0;
   if (run?.results?.anomalies) {
     for (const a of run.results.anomalies) {
       if (state.visibleSpots && !state.visibleSpots.has(a.rank)) continue;
@@ -1176,13 +1178,17 @@ function renderDetailMarkers() {
       // marks. The dot at the bottom centre of the icon IS the spot
       // (iconAnchor), and the popup still opens from it. Spots near the
       // top edge flip: their badge hangs BELOW the dot, inside the
-      // property, so it cannot hide under the top side-length label.
+      // property, so it cannot hide under the top side-length label — and
+      // a flipped badge in the right half hangs to the LEFT of its dot,
+      // away from the top-right corner label.
       const flip = a.lat > topLat - 0.15 * (topLat - botLat);
+      const badgeLeft = flip && a.lon > cenLon;
       const dotY = flip ? 10 : 54;
       const badgeY = flip ? 47 : 17;
+      const badgeX = badgeLeft ? 18 : 46;
       const icon = L.divIcon({
         className: '',
-        html: `<div class="marker-leader${flip ? ' flip' : ''}"><svg width="64" height="64" viewBox="0 0 64 64"><line x1="32" y1="${dotY}" x2="46" y2="${badgeY}" stroke="#16233f" stroke-width="2"/><circle cx="32" cy="${dotY}" r="4" fill="#16233f" stroke="#fff" stroke-width="1.5"/></svg><div class="marker-num">${a.rank}</div></div>`,
+        html: `<div class="marker-leader${flip ? ' flip' : ''}${badgeLeft ? ' left' : ''}"><svg width="64" height="64" viewBox="0 0 64 64"><line x1="32" y1="${dotY}" x2="${badgeX}" y2="${badgeY}" stroke="#16233f" stroke-width="2"/><circle cx="32" cy="${dotY}" r="4" fill="#16233f" stroke="#fff" stroke-width="1.5"/></svg><div class="marker-num">${a.rank}</div></div>`,
         iconSize: [64, 64],
         iconAnchor: [32, dotY],
       });

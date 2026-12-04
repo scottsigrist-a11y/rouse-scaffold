@@ -108,6 +108,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.2em; }
 .marker-leader svg { position: absolute; left: 0; top: 0; }
 .marker-leader .marker-num { position: absolute; left: 33px; top: 4px; }
 .marker-leader.flip .marker-num { left: 33px; top: 34px; }
+.marker-leader.flip.left .marker-num { left: 5px; top: 34px; }
 
 /* Boundary annotation labels: small, plain, scientific. */
 .boundary-label {

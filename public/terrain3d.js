@@ -446,12 +446,15 @@
         var leader = new THREE.Line(leaderGeo, new THREE.LineBasicMaterial({ color: 0x16233f }));
         disposables.push(leaderGeo, leader.material);
         scene.add(leader);
-        // Badge heights stagger by rank (60/75/90/105 m) so genuinely
-        // close spots stack vertically instead of covering each other.
+        // Badge heights stagger by rank (60/75/90/105 m) and coincident
+        // badges spread sideways (±30 m by rank), so two spots at nearly
+        // the same ground position cannot sit exactly behind one another.
         var badgeY = 60 + (a.rank % 4) * 15;
+        var spreadM = ((a.rank % 3) - 1) * 30;
+        var badgeLon = a.lon + spreadM / (111000 * Math.cos((a.lat * Math.PI) / 180));
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },
-          { lon: a.lon, lat: a.lat, yOff: badgeY },
+          { lon: badgeLon, lat: a.lat, yOff: badgeY },
         ]);
         var c = document.createElement('canvas');
         c.width = 96;
@@ -472,8 +475,8 @@
         var tex = new THREE.CanvasTexture(c);
         var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
         disposables.push(tex, sprite.material);
-        overlayPoint(sprite, a.lon, a.lat, badgeY);
-        sprite.scale.set(65, 65, 1);
+        overlayPoint(sprite, badgeLon, a.lat, badgeY);
+        sprite.scale.set(110, 110, 1);
         sprite.userData.rank = a.rank;
         scene.add(sprite);
         sprites.push(sprite);
