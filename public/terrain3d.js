@@ -246,11 +246,13 @@
 
   // The elevation grid in the water layer's contract
   // ({elev, width, height, cellSizeM, minLon, maxLon, minLat, maxLat,
-  // min, max, mean}, row 0 = north). The elevations are a COPY, so the
-  // water layer's brush can reshape the ground without touching the
-  // grid the 3D view renders from. cellSizeM is the mean of the
-  // east-west and north-south cell sizes (the cells are square in
-  // degrees, not in metres, at this latitude).
+  // min, max, mean}, row 0 = north). The elevations are SHARED with the
+  // 3D view's grid (not a copy), so the brush reshapes the ground both
+  // the water model and the 3D view see — the 3D view re-reads it via
+  // refreshElevations. (computeFlow and the sim only read elev; the
+  // brush is the only writer.) cellSizeM is the mean of the east-west
+  // and north-south cell sizes (the cells are square in degrees, not in
+  // metres, at this latitude).
   async function getWaterGrid(bbox) {
     var eg = await ensureGrid(bbox);
     var g = eg.grid, b = eg.eb;
@@ -259,7 +261,7 @@
     var cellXM = ((b.maxLon - b.minLon) * kx) / g.width;
     var cellYM = ((b.maxLat - b.minLat) * METERS_PER_DEG_LAT) / g.height;
     return {
-      elev: Float32Array.from(g.grid), width: g.width, height: g.height,
+      elev: g.grid, width: g.width, height: g.height,
       cellSizeM: (cellXM + cellYM) / 2,
       minLon: b.minLon, maxLon: b.maxLon, minLat: b.minLat, maxLat: b.maxLat,
       min: g.min, max: g.max, mean: g.mean,
@@ -422,10 +424,12 @@
       vLon[vi] = vll.lon; vLat[vi] = vll.lat;
     }
     // Bilinear sample of a depth array (same layout as the grid's elev:
-    // row 0 = north, col 0 = west) at a lon/lat.
+    // row 0 = north, col 0 = west; cell centres at (i+0.5)/width) at a
+    // lon/lat. The bounds are the expanded bbox eb — the grid object
+    // itself carries them only under .bounds, not as g.minLon.
     function sampleDepth(depths, lon, lat) {
-      var fx = ((lon - g.minLon) / (g.maxLon - g.minLon)) * g.width - 0.5;
-      var fy = ((g.maxLat - lat) / (g.maxLat - g.minLat)) * g.height - 0.5;
+      var fx = ((lon - eb.minLon) / (eb.maxLon - eb.minLon)) * g.width - 0.5;
+      var fy = ((eb.maxLat - lat) / (eb.maxLat - eb.minLat)) * g.height - 0.5;
       var x0 = Math.floor(fx), y0 = Math.floor(fy);
       var tx = fx - x0, ty = fy - y0;
       function at(ix, iy) {
