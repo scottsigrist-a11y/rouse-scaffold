@@ -1374,8 +1374,10 @@ function depthCanvas(depths) {
     const d = depths[i];
     const o = i * 4;
     if (d > 0.001) {
-      const a = Math.min(0.8, 0.12 + d * 0.8);
-      img.data[o] = 29; img.data[o + 1] = 78; img.data[o + 2] = 216;
+      // Solid water, not a see-through tint: even shallow water reads as
+      // water (0.75), deep water nearly opaque (0.95).
+      const a = Math.min(0.95, 0.75 + d * 0.2);
+      img.data[o] = 30; img.data[o + 1] = 64; img.data[o + 2] = 175;
       img.data[o + 3] = Math.round(a * 255);
     } else {
       img.data[o + 3] = 0;

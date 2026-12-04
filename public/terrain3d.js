@@ -422,7 +422,10 @@
     // (see refreshElevations, which re-reads the grid).
     var waterGeo = geo.clone();
     var waterPos = waterGeo.attributes.position;
-    var waterMat = new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+    // Solid, opaque water: it sits on the terrain like real water, not a
+    // see-through fog. Opaque (not transparent) so the ground does not
+    // show through it, and depthWrite on so it occludes correctly.
+    var waterMat = new THREE.MeshBasicMaterial({ color: 0x1e40af, transparent: false, opacity: 1, side: THREE.DoubleSide, depthWrite: true });
     waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.visible = false;
     scene.add(waterMesh);
