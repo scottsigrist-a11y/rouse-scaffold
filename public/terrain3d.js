@@ -296,39 +296,45 @@
       });
       var lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
       scene.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xc0a062 })));
-      // A flat gold ribbon on the terrain, so the boundary reads clearly
-      // against the satellite photo (the 1px line alone is too faint).
-      var rpts = ring.map(function (p) { return { lon: p[0], lat: p[1] }; });
-      if (rpts.length > 1 && rpts[0].lon === rpts[rpts.length - 1].lon && rpts[0].lat === rpts[rpts.length - 1].lat) rpts.pop();
-      var rn = rpts.length;
+      // A flat ribbon on the terrain, so the boundary reads clearly against
+      // the satellite photo. A fixed-width band is sub-pixel at the default
+      // zoom (the first attempt, 5 m wide, was invisible), so the band
+      // scales with the view span: a dark under-band for contrast with a
+      // gold band on top, the exact line still drawn above them.
+      var ringPts = ring.map(function (p) { return { lon: p[0], lat: p[1] }; });
+      if (ringPts.length > 1 && ringPts[0].lon === ringPts[ringPts.length - 1].lon && ringPts[0].lat === ringPts[ringPts.length - 1].lat) ringPts.pop();
+      var rn = ringPts.length;
       if (rn >= 3) {
-        var halfW = 2.5; // metres each side of the boundary line
-        var rPos = [];
-        var rIdx = [];
-        for (var k = 0; k < rn; k++) {
-          var prev = rpts[(k - 1 + rn) % rn];
-          var cur = rpts[k];
-          var next = rpts[(k + 1) % rn];
-          var ddx = (next.lon - prev.lon) * gkx;
-          var ddz = -((next.lat - prev.lat) * gky);
-          var dlen = Math.hypot(ddx, ddz) || 1;
-          var px = -ddz / dlen, pz = ddx / dlen;
-          var lonA = cur.lon + (px * halfW) / gkx;
-          var latA = cur.lat - (pz * halfW) / gky;
-          var lonB = cur.lon - (px * halfW) / gkx;
-          var latB = cur.lat + (pz * halfW) / gky;
-          rPos.push(
-            (lonA - gridLonC) * gkx, (sampleElev(g, lonA, latA) - g.min) * ex + 1.5, -(latA - gridLatC) * gky,
-            (lonB - gridLonC) * gkx, (sampleElev(g, lonB, latB) - g.min) * ex + 1.5, -(latB - gridLatC) * gky
-          );
-          var k2 = (k + 1) % rn;
-          rIdx.push(2 * k, 2 * k + 1, 2 * k2, 2 * k + 1, 2 * k2 + 1, 2 * k2);
-        }
-        var ribbonGeo = new THREE.BufferGeometry();
-        ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
-        ribbonGeo.setIndex(rIdx);
-        ribbonGeo.computeVertexNormals();
-        scene.add(new THREE.Mesh(ribbonGeo, new THREE.MeshBasicMaterial({ color: 0xc0a062, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })));
+        var addRibbon = function (halfW, yOff, color) {
+          var rPos = [];
+          var rIdx = [];
+          for (var k = 0; k < rn; k++) {
+            var prev = ringPts[(k - 1 + rn) % rn];
+            var cur = ringPts[k];
+            var next = ringPts[(k + 1) % rn];
+            var ddx = (next.lon - prev.lon) * gkx;
+            var ddz = -((next.lat - prev.lat) * gky);
+            var dlen = Math.hypot(ddx, ddz) || 1;
+            var px = -ddz / dlen, pz = ddx / dlen;
+            var lonA = cur.lon + (px * halfW) / gkx;
+            var latA = cur.lat - (pz * halfW) / gky;
+            var lonB = cur.lon - (px * halfW) / gkx;
+            var latB = cur.lat + (pz * halfW) / gky;
+            rPos.push(
+              (lonA - gridLonC) * gkx, (sampleElev(g, lonA, latA) - g.min) * ex + yOff, -(latA - gridLatC) * gky,
+              (lonB - gridLonC) * gkx, (sampleElev(g, lonB, latB) - g.min) * ex + yOff, -(latB - gridLatC) * gky
+            );
+            var k2 = (k + 1) % rn;
+            rIdx.push(2 * k, 2 * k + 1, 2 * k2, 2 * k + 1, 2 * k2 + 1, 2 * k2);
+          }
+          var ribbonGeo = new THREE.BufferGeometry();
+          ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+          ribbonGeo.setIndex(rIdx);
+          ribbonGeo.computeVertexNormals();
+          scene.add(new THREE.Mesh(ribbonGeo, new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })));
+        };
+        addRibbon(Math.max(8, spanM * 0.012), 1.2, 0x16233f);
+        addRibbon(Math.max(4, spanM * 0.007), 2.0, 0xc0a062);
       }
     }
 
