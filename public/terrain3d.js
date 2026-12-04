@@ -470,6 +470,51 @@
     var markerObjs = {};
     var visibleRanks = opts.visibleRanks || null; // null = show all
     if (opts.anomalies && opts.anomalies.length) {
+      // Badge layout: start each badge offset from its dot, then relax
+      // any pair closer than 150 m apart (the badge circle is ~131 m
+      // wide) until they clear, capping how far a badge may wander
+      // from its dot. (The old mean-of-neighbours spread failed when a
+      // pair shared a neighbour on one side — #7/#10 both moved west,
+      // because #19 pulled both means east.)
+      var badgePos = {};
+      (function () {
+        var bp = opts.anomalies.map(function (a) {
+          return {
+            rank: a.rank, lon: a.lon, lat: a.lat,
+            bx: a.lon + (((a.rank % 3) - 1) * 60) / (111000 * Math.cos((a.lat * Math.PI) / 180)),
+            by: a.lat,
+          };
+        });
+        var MIN_D = 150, CAP = 200;
+        for (var pass = 0; pass < 5; pass++) {
+          for (var i = 0; i < bp.length; i++) {
+            for (var j = i + 1; j < bp.length; j++) {
+              var A = bp[i], B = bp[j];
+              var dxM = (B.bx - A.bx) * 111000 * Math.cos((A.by * Math.PI) / 180);
+              var dyM = (B.by - A.by) * 111000;
+              var dist = Math.hypot(dxM, dyM);
+              if (dist < MIN_D && dist > 0) {
+                var ux = dxM / dist, uy = dyM / dist;
+                var push = (MIN_D - dist) / 2;
+                [[A, -1], [B, 1]].forEach(function (pair) {
+                  var P = pair[0], s = pair[1];
+                  var nbx = P.bx + (s * ux * push) / (111000 * Math.cos((P.by * Math.PI) / 180));
+                  var nby = P.by + (s * uy * push) / 111000;
+                  var oxM = (nbx - P.lon) * 111000 * Math.cos((P.lat * Math.PI) / 180);
+                  var oyM = (nby - P.lat) * 111000;
+                  var od = Math.hypot(oxM, oyM);
+                  if (od > CAP) {
+                    nbx = P.lon + (oxM / od * CAP) / (111000 * Math.cos((P.lat * Math.PI) / 180));
+                    nby = P.lat + (oyM / od * CAP) / 111000;
+                  }
+                  P.bx = nbx; P.by = nby;
+                });
+              }
+            }
+          }
+        }
+        bp.forEach(function (p) { badgePos[p.rank] = { lon: p.bx, lat: p.by }; });
+      })();
       opts.anomalies.forEach(function (a) {
         var dot = new THREE.Mesh(
           new THREE.SphereGeometry(6, 12, 12),
@@ -490,28 +535,8 @@
         // old rank%3 spread grouped coincident pairs together — #20/#5,
         // #3/#6 and #10/#7 all shared a value, so they still overlapped.)
         var badgeY = 60 + (a.rank % 4) * 15;
-        var spreadM = ((a.rank % 3) - 1) * 60;
-        var badgeLat = a.lat;
-        var near = opts.anomalies.filter(function (b) {
-          if (b === a) return false;
-          var dxM = (b.lon - a.lon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
-          var dyM = (b.lat - a.lat) * 111000;
-          return Math.hypot(dxM, dyM) < 150;
-        });
-        if (near.length) {
-          var meanLon = near.reduce(function (s, b) { return s + b.lon; }, 0) / near.length;
-          var meanLat = near.reduce(function (s, b) { return s + b.lat; }, 0) / near.length;
-          var dxM = (a.lon - meanLon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
-          var dyM = (a.lat - meanLat) * 111000;
-          // 75 m each way = 150 m apart, just wider than the badge
-          // circle (~131 m), so coincident badges clear each other.
-          // A north-south pair spreads in latitude instead of height,
-          // so neither badge ends up buried in the terrain.
-          if (dxM === 0 && dyM === 0) spreadM = (a.rank % 2 === 0) ? 75 : -75;
-          else if (Math.abs(dxM) >= Math.abs(dyM)) spreadM = dxM >= 0 ? 75 : -75;
-          else badgeLat = a.lat + (dyM >= 0 ? 75 : -75) / 111000;
-        }
-        var badgeLon = a.lon + spreadM / (111000 * Math.cos((a.lat * Math.PI) / 180));
+        var badgeLon = (badgePos[a.rank] || { lon: a.lon }).lon;
+        var badgeLat = (badgePos[a.rank] || { lat: a.lat }).lat;
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },
           { lon: badgeLon, lat: badgeLat, yOff: badgeY },

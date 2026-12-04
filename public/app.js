@@ -653,47 +653,7 @@ function renderProject() {
       <div id="edit-out"></div>
     </div>
 
-    <div class="card">
-      <h3>Property map</h3>
-      <div id="detail-map" class="map" style="height:560px"></div>
-      <p class="map-note hint">The property outline is a thin navy line, drawn in a layer
-      above the map so no tile or label can clip or cover it. The corner labels
-      give GPS coordinates and ground elevation; the labels along each side give
-      its length; the scale bar is bottom left. Numbered badges sit off the point,
-      with a thin line down to the exact spot — the badge never covers the ground
-      it marks. Click a badge to see it, or a flag in the list below to jump back
-      here. Switch to <strong>Topo map</strong> (top right) to see named features
-      — cemeteries, churches, schools, old roads — that can explain a flag.
-      Locations are private — they never appear in shared links.</p>
-      <div id="spot-selector" class="toolbar"></div>
-    </div>
-
-    <div class="card">
-      <h3>Property statistics</h3>
-      <div id="stats-out"></div>
-    </div>
-
-    <div class="card">
-      <h3>3D terrain</h3>
-      <p class="hint">A rotatable 3D view of the land, built from elevation data
-      with the satellite photo draped over it. The thin navy line is the property
-      boundary, with corner GPS and elevation labels and a length on each side;
-      numbered badges sit above their points on a thin leader line down to the
-      exact spot. Spots shown follow the selection on the property map above.
-      It shows the shape of the land — hills, valleys, the river
-      break — not the metre-sized bumps themselves.
-      <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
-      <div class="toolbar">
-        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
-        <label for="exag-range" style="margin:0">Height exaggeration</label>
-        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
-        <span id="exag-val">6×</span>
-        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
-      </div>
-      <div id="terrain3d-status" class="map-note hint"></div>
-      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
-    </div>
-
+    <div class="grid maprow">
     <div class="card">
       <h3>Water</h3>
       <p class="hint">A planning-grade water layer on the same elevation data as the
@@ -728,7 +688,7 @@ function renderProject() {
           <label for="water-evap" style="margin:0">Evaporation (mm/hr)</label>
           <input type="number" id="water-evap" value="0" min="0" step="0.5" style="width:70px">
         </div>
-        <p class="hint">Click the property map to add a water source at that spot.
+        <p class="hint">Click the property map (right) to add a water source at that spot.
         1× means one simulated minute per real second.</p>
         <div id="water-sources"></div>
       </div>
@@ -756,6 +716,49 @@ function renderProject() {
       on the ground as it was when it started.</p>
       <div id="water-stats" class="hint"></div>
       <div id="water-terrain" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <h3>Property map</h3>
+      <div id="detail-map" class="map" style="height:560px"></div>
+      <p class="map-note hint">The property outline is a thin navy line, drawn in a layer
+      above the map so no tile or label can clip or cover it. The corner labels
+      give GPS coordinates and ground elevation; the labels along each side give
+      its length; the scale bar is bottom left. Numbered badges sit off the point,
+      with a thin line down to the exact spot — the badge never covers the ground
+      it marks. Click a badge to see it, or a flag in the list below to jump back
+      here. Switch to <strong>Topo map</strong> (top right) to see named features
+      — cemeteries, churches, schools, old roads — that can explain a flag.
+      Locations are private — they never appear in shared links.</p>
+      <div id="spot-selector" class="toolbar"></div>
+    </div>
+
+    </div>
+
+    <div class="card">
+      <h3>Property statistics</h3>
+      <div id="stats-out"></div>
+    </div>
+
+    <div class="card">
+      <h3>3D terrain</h3>
+      <p class="hint">A rotatable 3D view of the land, built from elevation data
+      with the satellite photo draped over it. The thin navy line is the property
+      boundary, with corner GPS and elevation labels and a length on each side;
+      numbered badges sit above their points on a thin leader line down to the
+      exact spot. Spots shown follow the selection on the property map above.
+      It shows the shape of the land — hills, valleys, the river
+      break — not the metre-sized bumps themselves.
+      <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
+      <div class="toolbar">
+        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
+        <label for="exag-range" style="margin:0">Height exaggeration</label>
+        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
+        <span id="exag-val">6×</span>
+        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
+      </div>
+      <div id="terrain3d-status" class="map-note hint"></div>
+      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
     </div>
 
     <div class="card">

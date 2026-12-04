@@ -245,6 +245,7 @@
     }
 
     const waterVolume = new Float32Array(nCells);
+    const routeDelta = new Float32Array(nCells); // routing scratch, reused per step
     let outflowVolumeM3 = 0;
     let simMinutes = 0;
     let timeScale = 1;
@@ -330,12 +331,20 @@
       // it advances a limited number of cells per step and stays visible
       // along the path instead of teleporting to the outlet. Each cell
       // passes a fraction f of its water to its D8 downslope neighbour,
-      // f = min(1, velocity * dtSim / cellSize). Processed in descending
-      // filled-elevation order, so a cell's upslope inflow has already
-      // arrived by the time it is processed.
+      // f = min(1, velocity * dtSim / cellSize).
+      //
+      // Snapshot routing: every cell's outflow is computed from its
+      // volume at the START of the step, and all moves are applied at
+      // once. (The old code processed cells in descending elevation
+      // order with live volumes, so a cell passed on water it had just
+      // received in the same step — the flow cascaded down its whole
+      // path and out of the grid in a single step. On sloping ground
+      // nothing ever visibly ponded or flowed; only depressions held
+      // water. This is the fix for that.)
       const velocityMs = 0.1; // nominal overland-flow velocity, m/s
       const frac = Math.min(1, (velocityMs * dtSimSeconds) / cellSizeM);
       if (frac > 0) {
+        routeDelta.fill(0);
         for (let k = 0; k < nCells; k++) {
           const idx = cellIndices[k];
           const vol = waterVolume[idx];
@@ -345,22 +354,23 @@
           const excess = Math.max(0, vol - capacity[idx]);
           if (excess <= 0) continue;
           const d = dir[idx];
+          const out = excess * frac;
+          if (out <= 0) continue;
           if (d === -2) {
             // Outlet: the passing fraction leaves the grid.
-            const out = excess * frac;
             outflowVolumeM3 += out;
-            waterVolume[idx] = vol - out;
+            routeDelta[idx] -= out;
           } else if (d >= 0 && d <= 7) {
             const nx = (idx % width) + DX[d];
             const ny = ((idx / width) | 0) + DY[d];
             const nidx = ny * width + nx;
-            const out = excess * frac;
-            waterVolume[idx] = vol - out;
-            waterVolume[nidx] += out;
+            routeDelta[idx] -= out;
+            routeDelta[nidx] += out;
           }
           // dir -1 cannot occur after flat resolution; if it ever did,
           // the water simply stays (ponded).
         }
+        for (let i = 0; i < nCells; i++) waterVolume[i] += routeDelta[i];
       }
     }
 
