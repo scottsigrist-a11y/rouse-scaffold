@@ -1105,11 +1105,20 @@ function renderBoundaryLabels() {
     if (last[0] === ring[0][0] && last[1] === ring[0][1]) ring.pop();
   }
   // Corners sit just INSIDE the boundary, sides just OUTSIDE it, so the
-  // two sets of labels can never sit on the same line and collide.
+  // two sets of labels can never sit on the same line and collide. Both
+  // are shifted in screen pixels (not metres — a metre offset is a few
+  // pixels at this zoom and the line still crosses the label): corners
+  // are pushed sideways, away from the vertical line through the vertex,
+  // and sides are pushed straight out from their edge.
   const centroid = ring.reduce((c, [lon, lat]) => ({ lon: c.lon + lon / ring.length, lat: c.lat + lat / ring.length }), { lon: 0, lat: 0 });
   const cornerTips = [];
   ring.forEach(([lon, lat]) => {
-    const tip = L.tooltip({ permanent: true, direction: lat > centroid.lat ? 'bottom' : 'top', className: 'boundary-label', interactive: false })
+    const tip = L.tooltip({
+      permanent: true,
+      direction: lat > centroid.lat ? 'bottom' : 'top',
+      offset: L.point(lon < centroid.lon ? 90 : -90, 0),
+      className: 'boundary-label', interactive: false,
+    })
       .setLatLng([lat, lon])
       .setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)}`);
     tip.addTo(group);
@@ -1123,18 +1132,13 @@ function renderBoundaryLabels() {
     const dy = (lat2 - lat1) * 111000;
     const lenM = Math.hypot(dx, dy);
     const lenFt = lenM * 3.28084;
-    // Offset the label 25 m outward from the line (away from the centroid),
-    // so the boundary never passes through the label itself.
-    let outLon = midLon, outLat = midLat;
-    const ox = (midLon - centroid.lon) * 111000 * Math.cos((midLat * Math.PI) / 180);
-    const oy = (midLat - centroid.lat) * 111000;
-    const oLen = Math.hypot(ox, oy);
-    if (oLen > 0) {
-      outLat = midLat + (25 * (oy / oLen)) / 111000;
-      outLon = midLon + (25 * (ox / oLen)) / (111000 * Math.cos((midLat * Math.PI) / 180));
-    }
-    L.tooltip({ permanent: true, direction: 'center', className: 'boundary-label side', interactive: false })
-      .setLatLng([outLat, outLon])
+    // Perpendicular pixel offset, outward from the centroid, so the
+    // boundary line never passes through the label at any zoom.
+    let off;
+    if (Math.abs(dx) > Math.abs(dy)) off = L.point(0, midLat > centroid.lat ? -30 : 30);
+    else off = L.point(midLon < centroid.lon ? -80 : 80, 0);
+    L.tooltip({ permanent: true, direction: 'center', offset: off, className: 'boundary-label side', interactive: false })
+      .setLatLng([midLat, midLon])
       .setContent(`${Math.round(lenM)} m · ${Math.round(lenFt).toLocaleString()} ft`)
       .addTo(group);
   }
@@ -1146,7 +1150,7 @@ function renderBoundaryLabels() {
       .then((elevs) => {
         cornerTips.forEach(({ tip, lat, lon }, i) => {
           if (Number.isFinite(elevs[i])) {
-            tip.setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)} · ${Math.round(elevs[i])} m`);
+            tip.setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)}<br>${Math.round(elevs[i])} m`);
           }
         });
       })
@@ -1161,18 +1165,26 @@ function renderDetailMarkers() {
   state.mapLayers.markers = {};
   const group = L.layerGroup();
   const run = state.run;
+  const ringLats = state.project?.polygon?.coordinates?.[0]?.map(([, lat]) => lat) || [];
+  const topLat = ringLats.length ? Math.max(...ringLats) : 0;
+  const botLat = ringLats.length ? Math.min(...ringLats) : 0;
   if (run?.results?.anomalies) {
     for (const a of run.results.anomalies) {
       if (state.visibleSpots && !state.visibleSpots.has(a.rank)) continue;
       // The badge sits up and to the right of the exact spot, joined to it
       // by a thin leader line, so the badge never covers the ground it
       // marks. The dot at the bottom centre of the icon IS the spot
-      // (iconAnchor), and the popup still opens from it.
+      // (iconAnchor), and the popup still opens from it. Spots near the
+      // top edge flip: their badge hangs BELOW the dot, inside the
+      // property, so it cannot hide under the top side-length label.
+      const flip = a.lat > topLat - 0.15 * (topLat - botLat);
+      const dotY = flip ? 10 : 54;
+      const badgeY = flip ? 47 : 17;
       const icon = L.divIcon({
         className: '',
-        html: `<div class="marker-leader"><svg width="64" height="64" viewBox="0 0 64 64"><line x1="32" y1="54" x2="46" y2="17" stroke="#16233f" stroke-width="2"/><circle cx="32" cy="54" r="4" fill="#16233f" stroke="#fff" stroke-width="1.5"/></svg><div class="marker-num">${a.rank}</div></div>`,
+        html: `<div class="marker-leader${flip ? ' flip' : ''}"><svg width="64" height="64" viewBox="0 0 64 64"><line x1="32" y1="${dotY}" x2="46" y2="${badgeY}" stroke="#16233f" stroke-width="2"/><circle cx="32" cy="${dotY}" r="4" fill="#16233f" stroke="#fff" stroke-width="1.5"/></svg><div class="marker-num">${a.rank}</div></div>`,
         iconSize: [64, 64],
-        iconAnchor: [32, 54],
+        iconAnchor: [32, dotY],
       });
       const marker = L.marker([a.lat, a.lon], { icon }).addTo(group);
       marker.bindPopup(
