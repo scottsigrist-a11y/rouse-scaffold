@@ -627,6 +627,46 @@ function renderProject() {
     </div>
 
     <div class="card">
+      <h3>Property map</h3>
+      <div id="detail-map" class="map" style="height:560px"></div>
+      <p class="map-note hint">Property outline in gold. Numbered markers are the
+      prioritised anomalies from the latest completed run. Click a marker to see
+      it, or a flag in the list below to jump back here. Switch to <strong>Topo
+      map</strong> (top right) to see named features — cemeteries, churches,
+      schools, old roads — that can explain a flag. Locations are private —
+      they never appear in shared links.</p>
+    </div>
+
+    <div class="card">
+      <h3>Property statistics</h3>
+      <div id="stats-out"></div>
+    </div>
+
+    <div class="card">
+      <h3>3D terrain</h3>
+      <p class="hint">A rotatable 3D view of the land, built from elevation data
+      with the satellite photo draped over it. The gold outline is the property
+      boundary; numbered markers are the prioritised anomalies from the latest
+      completed run. It shows the shape of the land — hills, valleys, the river
+      break — not the metre-sized bumps themselves.
+      <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
+      <div class="toolbar">
+        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
+        <label for="exag-range" style="margin:0">Height exaggeration</label>
+        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
+        <span id="exag-val">6×</span>
+        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
+      </div>
+      <div id="terrain3d-status" class="map-note hint"></div>
+      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
+    </div>
+
+    <div class="card">
+      <h3>Results</h3>
+      <div id="results-out"></div>
+    </div>
+
+    <div class="card">
       <h3>Analysis</h3>
       <div class="toolbar">
         <label for="version-select" style="margin:0">Detector version</label>
@@ -643,43 +683,12 @@ function renderProject() {
     </div>
 
     <div class="card">
-      <h3>Results</h3>
-      <div id="results-out"></div>
-    </div>
-
-    <div class="card">
-      <h3>Map</h3>
-      <div id="detail-map" class="map"></div>
-      <p class="map-note hint">Property outline in gold. Numbered markers are the
-      prioritised anomalies from the latest completed run. Click a marker or an
-      anomaly card to see it on the map. Locations are private — they never
-      appear in shared links.</p>
-    </div>
-
-    <div class="card">
-      <h3>3D terrain</h3>
-      <p class="hint">A rotatable 3D view of the land, built from elevation data
-      with the satellite photo draped over it. The gold outline is the property
-      boundary; numbered markers are the prioritised anomalies from the latest
-      completed run. It shows the shape of the land — hills, valleys, the river
-      break — not the metre-sized bumps themselves.</p>
-      <div class="toolbar">
-        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
-        <label for="exag-range" style="margin:0">Height exaggeration</label>
-        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
-        <span id="exag-val">6×</span>
-        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
-      </div>
-      <div id="terrain3d-status" class="map-note hint"></div>
-      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
-    </div>
-
-    <div class="card">
       <h3>Run history</h3>
       <div id="history-out"></div>
     </div>`;
   renderVersionNote();
   renderResults();
+  renderStats();
   renderHistory();
   initDetailMap();
   wireTerrain3D();
@@ -828,6 +837,7 @@ function renderResults() {
   }
   const r = run.results;
   el.innerHTML = `
+    <p><a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
     <p>Run ${esc(run.versionLabel)} · ${fmtDate(run.finishedAt || run.createdAt)} ·
     ${r.survivorsTotal} candidates found across ${run.tilesTotal} tile${run.tilesTotal === 1 ? '' : 's'} ·
     analysis took ${fmtDuration(run.elapsedSec)} (estimated ${fmtDuration(run.estimateSec)}).</p>
@@ -869,12 +879,13 @@ function anomalyCard(a) {
       </dl>
       <p><strong>Why this is an anomaly:</strong> ${esc(a.why)}</p>
       <p><strong>How to find it:</strong> ${esc(a.howToFindDetail)}</p>
-      <p class="hint">Coordinates (in-app only): ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)}</p>
+      <p class="hint">Coordinates (in-app only): ${a.lat.toFixed(5)}, ${a.lon.toFixed(5)} ·
+      <a href="#" onclick="event.stopPropagation(); selectAnomaly(${a.rank}, {scrollToMap:true}); return false;">Show on map ↑</a></p>
     </div>
   </article>`;
 }
 
-function selectAnomaly(rank) {
+function selectAnomaly(rank, opts = {}) {
   state.selectedAnomaly = rank;
   document.querySelectorAll('.anomaly').forEach((el) => el.classList.remove('selected'));
   const card = $(`#anomaly-${rank}`);
@@ -884,8 +895,54 @@ function selectAnomaly(rank) {
     state.map.setView(marker.getLatLng(), Math.max(state.map.getZoom(), 16));
     marker.openPopup();
   }
+  if (opts.scrollToMap) $('#detail-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (opts.scrollToCard) card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 window.selectAnomaly = selectAnomaly;
+
+function scrollToMap() {
+  $('#detail-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+window.scrollToMap = scrollToMap;
+
+// --- Property statistics --------------------------------------------------
+function renderStats() {
+  const el = $('#stats-out');
+  if (!el) return;
+  const p = state.project;
+  const run = state.run;
+  const anomalies = run?.results?.anomalies || [];
+  const mounds = anomalies.filter((a) => /mound/i.test(a.reason)).length;
+  const depressions = anomalies.filter((a) => /depression/i.test(a.reason)).length;
+  const lat = p.addressValidated?.lat;
+  const lon = p.addressValidated?.lon;
+  const countyMatch = (p.addressValidated?.displayName || p.address || '')
+    .match(/([A-Z][a-z]+(?: [A-Z][a-z]+)?) County/);
+  const county = countyMatch ? countyMatch[1] : null;
+  const countySlug = county ? county.toLowerCase().replace(/ /g, '-') : null;
+  const topoLink = (lat != null && lon != null)
+    ? `https://ngmdb.usgs.gov/topoview/viewer/#15/${lat.toFixed(5)}/${lon.toFixed(5)}`
+    : null;
+  el.innerHTML = `
+    <dl>
+      <dt>Area</dt><dd>${p.areaAcres} acres · boundary from ${esc(p.polygonSource)}</dd>
+      ${p.parcel ? `<dt>Parcel</dt><dd>${esc(p.parcel.propId)}${p.parcel.owner ? ` — ${esc(p.parcel.owner)}` : ''}</dd>` : ''}
+      <dt>Address</dt><dd>${esc(p.addressValidated?.displayName || p.address)}</dd>
+      ${run ? `<dt>Latest run</dt><dd>${esc(run.versionLabel)} · ${fmtDate(run.finishedAt || run.createdAt)} · ${run.results ? `${run.results.survivorsTotal} candidates, ${anomalies.length} prioritised` : esc(run.status)}</dd>` : '<dt>Latest run</dt><dd>None yet</dd>'}
+      ${anomalies.length ? `<dt>Flags by type</dt><dd>${mounds} low mound${mounds === 1 ? '' : 's'} · ${depressions} shallow depression${depressions === 1 ? '' : 's'}</dd>` : ''}
+    </dl>
+    <h4>Historical notes for this ground</h4>
+    <p class="hint">No automated historical lookup is wired in yet — the sources below
+    are the ones to check for this ground, because an old school, church,
+    cemetery or homestead is often what a flag turns out to be. The
+    <strong>Topo map</strong> layer on the property map shows the named features
+    around the property.</p>
+    <ul>
+      ${topoLink ? `<li><a href="${topoLink}" target="_blank" rel="noopener">USGS historical topographic maps for this spot (topoView)</a> — old editions show buildings, roads and place names that are gone today.</li>` : ''}
+      <li><a href="https://edits.nationalmap.gov/apps/gaz-domestic/public/search/names" target="_blank" rel="noopener">USGS Geographic Names (GNIS) search</a> — named cemeteries, churches, schools and settlements near the property.</li>
+      ${countySlug ? `<li><a href="https://www.tshaonline.org/handbook/entries/${countySlug}-county" target="_blank" rel="noopener">Handbook of Texas — ${esc(county)} County</a> — settlement history for the county.</li>` : ''}
+    </ul>`;
+}
 
 function renderHistory() {
   const el = $('#history-out');
@@ -1000,9 +1057,14 @@ function initDetailMap() {
   const p = state.project;
   const map = L.map('detail-map').setView(
     [p.addressValidated.lat, p.addressValidated.lon], 13);
-  L.tileLayer(state.config.mapTileUrl, {
+  const satellite = L.tileLayer(state.config.mapTileUrl, {
     attribution: state.config.mapAttribution, maxZoom: 19,
-  }).addTo(map);
+  });
+  const topo = L.tileLayer(
+    'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}',
+    { attribution: 'USGS', maxZoom: 19 });
+  satellite.addTo(map);
+  L.control.layers({ 'Satellite': satellite, 'Topo map': topo }).addTo(map);
   state.map = map;
   state.mapLayers = {};
   state.mapLayers.boundary = L.geoJSON(p.polygon, {
@@ -1028,7 +1090,7 @@ function renderDetailMarkers() {
       marker.bindPopup(
         `<strong>#${a.rank} — ${esc(a.reason)}</strong><br>` +
         `Score ${a.probability !== null ? a.probability.toFixed(3) : a.score.toFixed(2)} · ${a.pixelCount} m²<br>` +
-        `<a href="#" onclick="selectAnomaly(${a.rank}); return false;">See details</a>`);
+        `<a href="#" onclick="selectAnomaly(${a.rank}, {scrollToCard:true}); return false;">See details</a>`);
       marker.on('click', () => selectAnomaly(a.rank));
       state.mapLayers.markers[a.rank] = marker;
     }
