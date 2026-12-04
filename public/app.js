@@ -22,6 +22,8 @@ const state = {
   pickedPolygon: null,  // { polygon, source, parcel, acres }
   validated: null,      // { displayName, lat, lon }
   selectedAnomaly: null,
+  visibleSpots: null,   // Set of anomaly ranks shown on both maps (null = all)
+  visibleSpotsRun: null, // run id the visibleSpots set belongs to
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -468,7 +470,7 @@ function setBoundary(picked) {
   const over = picked.acres > state.config.maxAcres;
   if (state.mapLayers.boundary) state.map.removeLayer(state.mapLayers.boundary);
   state.mapLayers.boundary = L.geoJSON(picked.polygon, {
-    style: { color: '#c0a062', weight: 4, fillOpacity: 0.08 },
+    style: { color: '#16233f', weight: 2, fillOpacity: 0.02 },
   }).addTo(state.map);
   state.map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.2));
   let html = '';
@@ -521,7 +523,7 @@ function enableDraw(map) {
     state.drawStart = e.latlng;
     if (state.drawRect) map.removeLayer(state.drawRect);
     state.drawRect = L.rectangle([e.latlng, e.latlng], {
-      color: '#c0a062', weight: 3, fillOpacity: 0.1,
+      color: '#16233f', weight: 2, fillOpacity: 0.06,
     }).addTo(map);
   });
   map.on('mousemove', (e) => {
@@ -629,12 +631,16 @@ function renderProject() {
     <div class="card">
       <h3>Property map</h3>
       <div id="detail-map" class="map" style="height:560px"></div>
-      <p class="map-note hint">Property outline in gold. Numbered markers are the
-      prioritised anomalies from the latest completed run. Click a marker to see
-      it, or a flag in the list below to jump back here. Switch to <strong>Topo
-      map</strong> (top right) to see named features — cemeteries, churches,
-      schools, old roads — that can explain a flag. Locations are private —
-      they never appear in shared links.</p>
+      <p class="map-note hint">The property outline is a thin navy line, drawn in a layer
+      above the map so no tile or label can clip or cover it. The corner labels
+      give GPS coordinates and ground elevation; the labels along each side give
+      its length; the scale bar is bottom left. Numbered badges sit off the point,
+      with a thin line down to the exact spot — the badge never covers the ground
+      it marks. Click a badge to see it, or a flag in the list below to jump back
+      here. Switch to <strong>Topo map</strong> (top right) to see named features
+      — cemeteries, churches, schools, old roads — that can explain a flag.
+      Locations are private — they never appear in shared links.</p>
+      <div id="spot-selector" class="toolbar"></div>
     </div>
 
     <div class="card">
@@ -645,9 +651,11 @@ function renderProject() {
     <div class="card">
       <h3>3D terrain</h3>
       <p class="hint">A rotatable 3D view of the land, built from elevation data
-      with the satellite photo draped over it. The gold outline is the property
-      boundary; numbered markers are the prioritised anomalies from the latest
-      completed run. It shows the shape of the land — hills, valleys, the river
+      with the satellite photo draped over it. The thin navy line is the property
+      boundary, with corner GPS and elevation labels and a length on each side;
+      numbered badges sit above their points on a thin leader line down to the
+      exact spot. Spots shown follow the selection on the property map above.
+      It shows the shape of the land — hills, valleys, the river
       break — not the metre-sized bumps themselves.
       <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
       <div class="toolbar">
@@ -1034,6 +1042,7 @@ async function loadTerrain3D() {
       bbox,
       boundary: p.polygon,
       anomalies: state.run?.results?.anomalies || null,
+      visibleRanks: state.visibleSpots ? [...state.visibleSpots] : null,
       imageUrl: `/api/image?lat=${latC}&lon=${lonC}&width=${Math.ceil(spanM * 1.6)}&size=1024`,
       exaggeration: parseInt($('#exag-range').value, 10),
       statusEl: status,
@@ -1065,13 +1074,71 @@ function initDetailMap() {
     { attribution: 'USGS', maxZoom: 19 });
   satellite.addTo(map);
   L.control.layers({ 'Satellite': satellite, 'Topo map': topo }).addTo(map);
+  L.control.scale({ metric: true, imperial: true, position: 'bottomleft' }).addTo(map);
+  // The boundary draws in its own pane above every tile, marker and label
+  // layer, so the Topo map's lines and names can never clip or cover it.
+  map.createPane('boundaryPane');
+  map.getPane('boundaryPane').style.zIndex = 700;
   state.map = map;
   state.mapLayers = {};
   state.mapLayers.boundary = L.geoJSON(p.polygon, {
-    style: { color: '#c0a062', weight: 4, fillOpacity: 0.08 },
+    pane: 'boundaryPane',
+    style: { color: '#16233f', weight: 2, fillOpacity: 0.02 },
   }).addTo(map);
+  state.mapLayers.boundary.bringToFront();
+  renderBoundaryLabels();
   map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.15));
   renderDetailMarkers();
+}
+
+// Corner GPS + elevation labels and side-length labels for the boundary.
+// Elevations come from the same free Terrarium tiles the 3D view uses;
+// the labels start as coordinates only and gain elevations when they load.
+function renderBoundaryLabels() {
+  const map = state.map;
+  if (!map) return;
+  if (state.mapLayers.boundaryLabels) map.removeLayer(state.mapLayers.boundaryLabels);
+  const group = L.layerGroup();
+  const ring = state.project.polygon.coordinates[0].slice();
+  if (ring.length > 1) {
+    const last = ring[ring.length - 1];
+    if (last[0] === ring[0][0] && last[1] === ring[0][1]) ring.pop();
+  }
+  const cornerTips = [];
+  ring.forEach(([lon, lat]) => {
+    const tip = L.tooltip({ permanent: true, direction: 'auto', className: 'boundary-label', interactive: false })
+      .setLatLng([lat, lon])
+      .setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+    tip.addTo(group);
+    cornerTips.push({ tip, lat, lon });
+  });
+  for (let k = 0; k < ring.length; k++) {
+    const [lon1, lat1] = ring[k];
+    const [lon2, lat2] = ring[(k + 1) % ring.length];
+    const midLat = (lat1 + lat2) / 2, midLon = (lon1 + lon2) / 2;
+    const dx = (lon2 - lon1) * 111000 * Math.cos((midLat * Math.PI) / 180);
+    const dy = (lat2 - lat1) * 111000;
+    const lenM = Math.hypot(dx, dy);
+    const lenFt = lenM * 3.28084;
+    L.tooltip({ permanent: true, direction: 'center', className: 'boundary-label side', interactive: false })
+      .setLatLng([midLat, midLon])
+      .setContent(`${Math.round(lenM)} m · ${Math.round(lenFt).toLocaleString()} ft`)
+      .addTo(group);
+  }
+  state.mapLayers.boundaryLabels = group.addTo(map);
+  // Elevations, filled in when the tiles load. A failure leaves the
+  // coordinates as they are — the labels never block the map.
+  if (window.RouseTerrain3D?.sampleElevations) {
+    window.RouseTerrain3D.sampleElevations(ring.map(([lon, lat]) => ({ lat, lon })))
+      .then((elevs) => {
+        cornerTips.forEach(({ tip, lat, lon }, i) => {
+          if (Number.isFinite(elevs[i])) {
+            tip.setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)} · ${Math.round(elevs[i])} m`);
+          }
+        });
+      })
+      .catch(() => {});
+  }
 }
 
 function renderDetailMarkers() {
@@ -1083,8 +1150,16 @@ function renderDetailMarkers() {
   const run = state.run;
   if (run?.results?.anomalies) {
     for (const a of run.results.anomalies) {
+      if (state.visibleSpots && !state.visibleSpots.has(a.rank)) continue;
+      // The badge sits up and to the right of the exact spot, joined to it
+      // by a thin leader line, so the badge never covers the ground it
+      // marks. The dot at the bottom centre of the icon IS the spot
+      // (iconAnchor), and the popup still opens from it.
       const icon = L.divIcon({
-        className: '', html: `<div class="marker-num">${a.rank}</div>`, iconSize: [26, 26],
+        className: '',
+        html: `<div class="marker-leader"><svg width="64" height="64" viewBox="0 0 64 64"><line x1="32" y1="54" x2="46" y2="17" stroke="#16233f" stroke-width="2"/><circle cx="32" cy="54" r="4" fill="#16233f" stroke="#fff" stroke-width="1.5"/></svg><div class="marker-num">${a.rank}</div></div>`,
+        iconSize: [64, 64],
+        iconAnchor: [32, 54],
       });
       const marker = L.marker([a.lat, a.lon], { icon }).addTo(group);
       marker.bindPopup(
@@ -1096,6 +1171,46 @@ function renderDetailMarkers() {
     }
   }
   state.mapLayers.markerGroup = group.addTo(map);
+  renderSpotSelector();
+}
+
+// Which anomaly spots show on the two maps. The selection is per run —
+// a new run's list starts with everything shown.
+function renderSpotSelector() {
+  const el = $('#spot-selector');
+  if (!el) return;
+  const anomalies = state.run?.results?.anomalies || [];
+  if (!anomalies.length) { el.innerHTML = ''; return; }
+  if (!state.visibleSpots || state.visibleSpotsRun !== state.run?.id) {
+    state.visibleSpots = new Set(anomalies.map((a) => a.rank));
+    state.visibleSpotsRun = state.run?.id;
+  }
+  el.innerHTML = `<span style="font-weight:bold">Show on map:</span> ` +
+    anomalies.map((a) => {
+      const on = state.visibleSpots.has(a.rank);
+      return `<label style="white-space:nowrap"><input type="checkbox" data-spot="${a.rank}" ${on ? 'checked' : ''}> #${a.rank}</label>`;
+    }).join(' ') +
+    ` <button class="btn small ghost" id="btn-spots-all">All</button>` +
+    ` <button class="btn small ghost" id="btn-spots-none">None</button>`;
+  const apply = () => {
+    renderDetailMarkers();
+    state.terrainHandle?.setVisibleSpots?.([...state.visibleSpots]);
+  };
+  el.querySelectorAll('input[data-spot]').forEach((cb) => {
+    cb.onchange = () => {
+      const rank = parseInt(cb.dataset.spot, 10);
+      if (cb.checked) state.visibleSpots.add(rank); else state.visibleSpots.delete(rank);
+      apply();
+    };
+  });
+  $('#btn-spots-all').onclick = () => {
+    state.visibleSpots = new Set(anomalies.map((a) => a.rank));
+    apply();
+  };
+  $('#btn-spots-none').onclick = () => {
+    state.visibleSpots = new Set();
+    apply();
+  };
 }
 
 function toggleEditProject() {

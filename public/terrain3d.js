@@ -2,7 +2,10 @@
 //   Elevation: free Terrarium tiles (Mapzen, S3, no key, CORS open) at
 //   zoom 15 (~16 m per pixel here). The mesh shows the shape of the land
 //   — hills, valleys, the river break — not the ~1 m flags themselves;
-//   the flags are numbered markers standing on the terrain.
+//   the flags are numbered badges floating above their points on a thin
+//   leader line down to a dot on the exact spot, so the badge never
+//   covers the ground it marks. The property boundary is a thin navy
+//   line with corner GPS + elevation labels and a length on each side.
 //   Imagery: the Esri satellite photo, draped over the mesh via the
 //   app's own /api/image proxy (same origin, so no CORS trouble).
 //   No backend changes, no keys, works for any project, run or not.
@@ -11,9 +14,13 @@
 //
 // Usage: RouseTerrain3D.load(containerEl, opts) -> Promise<handle>.
 //   opts: { bbox {minLat,maxLat,minLon,maxLon}, boundary (GeoJSON Polygon),
-//           anomalies [{rank,lat,lon}], imageUrl, exaggeration (default 4),
+//           anomalies [{rank,lat,lon}], visibleRanks [rank...] or null,
+//           imageUrl, exaggeration (default 4),
 //           statusEl, onSelectAnomaly(rank) }
-//   handle: { element, setExaggeration(x), resetView(), resize(), dispose() }
+//   handle: { element, setExaggeration(x), resetView(), resize(),
+//             setVisibleSpots([rank...]), dispose() }
+//   RouseTerrain3D.sampleElevations([{lat,lon}...]) -> Promise<[metres...]>
+//   (same Terrarium tiles, for the 2D map's corner labels).
 
 (function () {
   'use strict';
@@ -190,6 +197,23 @@
     if (opts.statusEl) opts.statusEl.textContent = msg;
   }
 
+  // Sample ground elevations (metres) at lon/lat points, from the same
+  // free Terrarium tiles the 3D view uses. The 2D map calls this for its
+  // boundary corner labels; a failed tile leaves that point's elevation
+  // out rather than failing the whole call.
+  async function sampleElevations(points) {
+    if (!points || !points.length) return [];
+    var bbox = { minLat: Infinity, maxLat: -Infinity, minLon: Infinity, maxLon: -Infinity };
+    points.forEach(function (p) {
+      if (p.lat < bbox.minLat) bbox.minLat = p.lat;
+      if (p.lat > bbox.maxLat) bbox.maxLat = p.lat;
+      if (p.lon < bbox.minLon) bbox.minLon = p.lon;
+      if (p.lon > bbox.maxLon) bbox.maxLon = p.lon;
+    });
+    var g = await fetchGrid(bbox);
+    return points.map(function (p) { return sampleElev(g, p.lon, p.lat); });
+  }
+
   async function load(container, opts) {
     if (!window.THREE || !window.THREE.OrbitControls) {
       throw new Error('the 3D library failed to load — check your connection and try again');
@@ -267,6 +291,71 @@
       }
       pos.needsUpdate = true;
       geo.computeVertexNormals();
+      repositionOverlays();
+    }
+
+    // Overlays glued to the terrain: dots, badges, labels, boundary line.
+    // Each record knows its lon/lat and height above the ground, so the
+    // height-exaggeration slider re-seats them instead of leaving them
+    // floating or buried when the mesh moves.
+    var overlays = [];
+    var disposables = [];
+    function overlayY(lon, lat, yOff) {
+      return (sampleElev(g, lon, lat) - g.min) * ex + yOff;
+    }
+    function overlayPoint(obj, lon, lat, yOff) {
+      overlays.push({ kind: 'point', obj: obj, lon: lon, lat: lat, yOff: yOff });
+      obj.position.set((lon - gridLonC) * gkx, overlayY(lon, lat, yOff), -(lat - gridLatC) * gky);
+    }
+    function repositionLine(line, points) {
+      var arr = line.geometry.attributes.position.array;
+      points.forEach(function (p, i) {
+        arr[i * 3] = (p.lon - gridLonC) * gkx;
+        arr[i * 3 + 1] = overlayY(p.lon, p.lat, p.yOff);
+        arr[i * 3 + 2] = -(p.lat - gridLatC) * gky;
+      });
+      line.geometry.attributes.position.needsUpdate = true;
+    }
+    function overlayLine(line, points) {
+      overlays.push({ kind: 'line', obj: line, points: points });
+      repositionLine(line, points);
+    }
+    function repositionOverlays() {
+      overlays.forEach(function (o) {
+        if (o.kind === 'point') {
+          o.obj.position.set((o.lon - gridLonC) * gkx, overlayY(o.lon, o.lat, o.yOff), -(o.lat - gridLatC) * gky);
+        } else {
+          repositionLine(o.obj, o.points);
+        }
+      });
+    }
+    // A small white card with navy text, facing the camera — for corner
+    // coordinates and side lengths. Returns { sprite, texture }.
+    function textSprite(lines, widthM) {
+      var pad = 14, lineH = 30;
+      var c = document.createElement('canvas');
+      var m = c.getContext('2d');
+      m.font = '24px ui-monospace, monospace';
+      var w = Math.max.apply(null, lines.map(function (t) { return m.measureText(t).width; })) + pad * 2;
+      var h = lines.length * lineH + pad * 2;
+      c.width = Math.ceil(w);
+      c.height = Math.ceil(h);
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.strokeStyle = '#16233f';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(1.5, 1.5, c.width - 3, c.height - 3);
+      ctx.fillStyle = '#16233f';
+      ctx.font = '24px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      lines.forEach(function (t, i) { ctx.fillText(t, c.width / 2, pad + lineH * (i + 0.5)); });
+      var tex = new THREE.CanvasTexture(c);
+      var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
+      sp.scale.set(widthM, widthM * (c.height / c.width), 1);
+      disposables.push(tex, sp.material);
+      return sp;
     }
     applyExaggeration();
     var material = new THREE.MeshStandardMaterial({ color: 0x9a8a68, roughness: 1, metalness: 0 });
@@ -283,92 +372,111 @@
       });
     }
 
-    // Property boundary, drawn on the terrain in gold.
+    // Property boundary: a thin navy line on the terrain, with a dot and a
+    // GPS + elevation label at each corner and a length label on each side.
+    // No wide band, no gold — the line is the boundary, the labels are the
+    // science. Everything is tracked as an overlay, so it re-seats when
+    // the height exaggeration changes.
     if (opts.boundary && opts.boundary.coordinates && opts.boundary.coordinates[0]) {
       var ring = opts.boundary.coordinates[0];
-      var pts = ring.map(function (p) {
-        var lon = p[0], lat = p[1];
-        return new THREE.Vector3(
-          (lon - gridLonC) * gkx,
-          (sampleElev(g, lon, lat) - g.min) * ex + 3,
-          -(lat - gridLatC) * gky
-        );
-      });
-      var lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
-      scene.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xc0a062 })));
-      // A flat ribbon on the terrain, so the boundary reads clearly against
-      // the satellite photo. A fixed-width band is sub-pixel at the default
-      // zoom (the first attempt, 5 m wide, was invisible), so the band
-      // scales with the view span: a dark under-band for contrast with a
-      // gold band on top, the exact line still drawn above them.
       var ringPts = ring.map(function (p) { return { lon: p[0], lat: p[1] }; });
       if (ringPts.length > 1 && ringPts[0].lon === ringPts[ringPts.length - 1].lon && ringPts[0].lat === ringPts[ringPts.length - 1].lat) ringPts.pop();
       var rn = ringPts.length;
       if (rn >= 3) {
-        var addRibbon = function (halfW, yOff, color) {
-          var rPos = [];
-          var rIdx = [];
-          for (var k = 0; k < rn; k++) {
-            var prev = ringPts[(k - 1 + rn) % rn];
-            var cur = ringPts[k];
-            var next = ringPts[(k + 1) % rn];
-            var ddx = (next.lon - prev.lon) * gkx;
-            var ddz = -((next.lat - prev.lat) * gky);
-            var dlen = Math.hypot(ddx, ddz) || 1;
-            var px = -ddz / dlen, pz = ddx / dlen;
-            var lonA = cur.lon + (px * halfW) / gkx;
-            var latA = cur.lat - (pz * halfW) / gky;
-            var lonB = cur.lon - (px * halfW) / gkx;
-            var latB = cur.lat + (pz * halfW) / gky;
-            rPos.push(
-              (lonA - gridLonC) * gkx, (sampleElev(g, lonA, latA) - g.min) * ex + yOff, -(latA - gridLatC) * gky,
-              (lonB - gridLonC) * gkx, (sampleElev(g, lonB, latB) - g.min) * ex + yOff, -(latB - gridLatC) * gky
-            );
-            var k2 = (k + 1) % rn;
-            rIdx.push(2 * k, 2 * k + 1, 2 * k2, 2 * k + 1, 2 * k2 + 1, 2 * k2);
-          }
-          var ribbonGeo = new THREE.BufferGeometry();
-          ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
-          ribbonGeo.setIndex(rIdx);
-          ribbonGeo.computeVertexNormals();
-          scene.add(new THREE.Mesh(ribbonGeo, new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })));
-        };
-        addRibbon(Math.max(8, spanM * 0.012), 1.2, 0x16233f);
-        addRibbon(Math.max(4, spanM * 0.007), 2.0, 0xc0a062);
+        var linePts = ringPts.concat([ringPts[0]]).map(function (p) {
+          return { lon: p.lon, lat: p.lat, yOff: 3 };
+        });
+        var lineGeo = new THREE.BufferGeometry();
+        lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Array(linePts.length * 3).fill(0), 3));
+        var boundaryLine = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x16233f }));
+        disposables.push(lineGeo, boundaryLine.material);
+        scene.add(boundaryLine);
+        overlayLine(boundaryLine, linePts);
+        var dotR = Math.max(4, spanM * 0.002);
+        ringPts.forEach(function (p) {
+          var elevM = sampleElev(g, p.lon, p.lat);
+          var dot = new THREE.Mesh(
+            new THREE.SphereGeometry(dotR, 12, 12),
+            new THREE.MeshBasicMaterial({ color: 0x16233f })
+          );
+          disposables.push(dot.geometry, dot.material);
+          scene.add(dot);
+          overlayPoint(dot, p.lon, p.lat, 3);
+          var label = textSprite(
+            [p.lat.toFixed(5) + ', ' + p.lon.toFixed(5), Math.round(elevM) + ' m'],
+            spanM * 0.11
+          );
+          scene.add(label);
+          overlayPoint(label, p.lon, p.lat, spanM * 0.045);
+        });
+        for (var k = 0; k < rn; k++) {
+          var p1 = ringPts[k], p2 = ringPts[(k + 1) % rn];
+          var midLat = (p1.lat + p2.lat) / 2, midLon = (p1.lon + p2.lon) / 2;
+          var dx = (p2.lon - p1.lon) * gkx;
+          var dy = (p2.lat - p1.lat) * gky;
+          var lenM = Math.hypot(dx, dy);
+          var sideLabel = textSprite(
+            [Math.round(lenM) + ' m · ' + Math.round(lenM * 3.28084).toLocaleString() + ' ft'],
+            spanM * 0.075
+          );
+          scene.add(sideLabel);
+          overlayPoint(sideLabel, midLon, midLat, spanM * 0.03);
+        }
       }
     }
 
-    // Numbered flag markers, matching the 2D map. Click one to see it.
+    // Numbered flag markers, matching the 2D map. Each one is a dot on the
+    // exact spot, a thin leader line up, and the numbered badge floating
+    // above — the badge never covers the ground it marks. Markers are
+    // tracked by rank so the app can choose which spots show.
     var sprites = [];
+    var markerObjs = {};
+    var visibleRanks = opts.visibleRanks || null; // null = show all
     if (opts.anomalies && opts.anomalies.length) {
       opts.anomalies.forEach(function (a) {
+        var dot = new THREE.Mesh(
+          new THREE.SphereGeometry(6, 12, 12),
+          new THREE.MeshBasicMaterial({ color: 0x16233f })
+        );
+        disposables.push(dot.geometry, dot.material);
+        scene.add(dot);
+        overlayPoint(dot, a.lon, a.lat, 3);
+        var leaderGeo = new THREE.BufferGeometry();
+        leaderGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Array(6).fill(0), 3));
+        var leader = new THREE.Line(leaderGeo, new THREE.LineBasicMaterial({ color: 0x16233f }));
+        disposables.push(leaderGeo, leader.material);
+        scene.add(leader);
+        overlayLine(leader, [
+          { lon: a.lon, lat: a.lat, yOff: 3 },
+          { lon: a.lon, lat: a.lat, yOff: 70 },
+        ]);
         var c = document.createElement('canvas');
         c.width = 96;
         c.height = 96;
         var ctx = c.getContext('2d');
         ctx.beginPath();
         ctx.arc(48, 48, 42, 0, Math.PI * 2);
-        ctx.fillStyle = '#c0a062';
+        ctx.fillStyle = '#16233f';
         ctx.fill();
         ctx.lineWidth = 5;
-        ctx.strokeStyle = '#16233f';
+        ctx.strokeStyle = '#c0a062';
         ctx.stroke();
-        ctx.fillStyle = '#16233f';
+        ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 44px Georgia, serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(String(a.rank), 48, 50);
         var tex = new THREE.CanvasTexture(c);
         var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
-        sprite.position.set(
-          (a.lon - gridLonC) * gkx,
-          (sampleElev(g, a.lon, a.lat) - g.min) * ex + 45,
-          -(a.lat - gridLatC) * gky
-        );
+        disposables.push(tex, sprite.material);
+        overlayPoint(sprite, a.lon, a.lat, 70);
         sprite.scale.set(90, 90, 1);
         sprite.userData.rank = a.rank;
         scene.add(sprite);
         sprites.push(sprite);
+        var show = !visibleRanks || visibleRanks.indexOf(a.rank) !== -1;
+        sprite.visible = leader.visible = dot.visible = show;
+        markerObjs[a.rank] = { sprite: sprite, line: leader, dot: dot };
       });
     }
 
@@ -381,7 +489,7 @@
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-      var hits = raycaster.intersectObjects(sprites, false);
+      var hits = raycaster.intersectObjects(sprites, false).filter(function (h) { return h.object.visible; });
       if (hits.length && opts.onSelectAnomaly) opts.onSelectAnomaly(hits[0].object.userData.rank);
     }
     renderer.domElement.addEventListener('pointerdown', function (e) {
@@ -427,6 +535,16 @@
         controls.update();
       },
       resize: resize,
+      setVisibleSpots: function (ranks) {
+        var list = ranks || null; // null = show all
+        Object.keys(markerObjs).forEach(function (rank) {
+          var show = !list || list.indexOf(parseInt(rank, 10)) !== -1;
+          var o = markerObjs[rank];
+          o.sprite.visible = show;
+          o.line.visible = show;
+          o.dot.visible = show;
+        });
+      },
       dispose: function () {
         disposed = true;
         cancelAnimationFrame(raf);
@@ -434,6 +552,7 @@
         controls.dispose();
         geo.dispose();
         material.dispose();
+        disposables.forEach(function (d) { if (d && d.dispose) d.dispose(); });
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
@@ -442,5 +561,5 @@
     };
   }
 
-  window.RouseTerrain3D = { load: load };
+  window.RouseTerrain3D = { load: load, sampleElevations: sampleElevations };
 })();

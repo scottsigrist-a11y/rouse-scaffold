@@ -102,6 +102,20 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.2em; }
 }
 .marker-num.selected { background: var(--gold); color: var(--navy); }
 
+/* Leader-line marker: the badge sits up-right of the exact spot, joined
+   to it by a thin line, so the badge never covers the ground it marks. */
+.marker-leader { position: relative; width: 64px; height: 64px; }
+.marker-leader svg { position: absolute; left: 0; top: 0; }
+.marker-leader .marker-num { position: absolute; left: 33px; top: 4px; }
+
+/* Boundary annotation labels: small, plain, scientific. */
+.boundary-label {
+  background: #fff; border: 1px solid var(--navy); color: var(--navy);
+  font-size: 11px; font-family: ui-monospace, monospace; padding: 1px 5px;
+  border-radius: 3px; box-shadow: none;
+}
+.boundary-label::before { display: none; }
+
 table.data { border-collapse: collapse; width: 100%; font-size: .95em; }
 table.data th, table.data td { border-bottom: 1px solid var(--line); padding: .45em .5em; text-align: left; }
 table.data th { color: var(--navy); }
