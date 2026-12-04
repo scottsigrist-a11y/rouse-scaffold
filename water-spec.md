@@ -38,6 +38,29 @@ for. (Corrected Dec 4.)
 All internal maths is SI: metres, cubic metres, seconds. Display conversions
 (gallons, acres, cubic yards, feet) happen only in the stats output.
 
+### Resolution and rendering (Dec 4, round 15)
+
+- Grid: `MAX_SAMPLES = 480` in `terrain3d.js`; the stitched z15 tile grid is
+  ~768 px across on a typical ~3 km project, so the integer box-average step
+  is 2 and the sim grid is ~384x384, ~8 m cells (was 192x192, ~16 m).
+  Node probe (synthetic valley, 3x 50000 GPM): step mean 4.6 ms at 5x and
+  16.2 ms at 20x on a 480x480 grid, inside the 1 s tick budget; volume
+  conservation exact (0.000%). No sim change was needed — the source cell
+  drains to 0 mm every step, so there is no source-pile problem.
+- Flat overlay (`depthCanvas` in `app.js`): renders at 2x grid resolution by
+  bilinearly interpolating the DEPTH FIELD (cell values sit at cell centres,
+  so an output pixel centre at input-cell coordinate u is sampled at
+  u - 0.5). The 1 mm wet threshold then traces a smooth curve, not a
+  staircase. The old blocky 1-cell halo is gone; alpha ramps smoothly from 0
+  at depth <= 0 to 0.35 at 1 mm, 0.75 at ~5 mm, then `min(0.95,
+  0.75 + (d - 0.005) * 0.2)` for deep water. Solid royal blue (30,64,175).
+  Shared by the sim and level mode — it works for any depth array over the
+  grid.
+- 3D: no mesh change. The terrain and water meshes adopt the finer grid
+  automatically (one vertex per cell), and `setWaterDepths` already
+  bilinear-samples depths, so the 3D shoreline is finer with no extra
+  geometry. A 2x subdivision would be ~590k+ vertices and is not done.
+
 ## Section 1 — Flow routing (THE HARD PART — probe this first)
 
 ### D8 directions

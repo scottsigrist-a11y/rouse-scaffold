@@ -1,6 +1,8 @@
 // Rouse 3D terrain — a rotatable 3D view of a project, built in the browser.
 //   Elevation: free Terrarium tiles (Mapzen, S3, no key, CORS open) at
-//   zoom 15 (~16 m per pixel here). The mesh shows the shape of the land
+//   zoom 15 (~4 m per pixel), downsampled to at most MAX_SAMPLES across,
+//   giving ~8 m cells on a typical ~3 km project. The mesh shows the shape
+//   of the land
 //   — hills, valleys, the river break — not the ~1 m flags themselves;
 //   the flags are numbered badges floating above their points on a thin
 //   leader line down to a dot on the exact spot, so the badge never
@@ -27,7 +29,7 @@
 
   var ZOOM = 15;
   var MAX_TILES = 25;       // if the bbox needs more, drop a zoom level
-  var MAX_SAMPLES = 240;    // longest side of the mesh grid, in samples
+  var MAX_SAMPLES = 480;    // longest side of the mesh grid, in samples
   var METERS_PER_DEG_LAT = 111000;
 
   function lonLatToTile(lon, lat, z) {

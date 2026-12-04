@@ -1483,43 +1483,46 @@ function depthCanvas(depths) {
   const w = state.water;
   const g = w.grid;
   const canvas = w.overlayCanvas || (w.overlayCanvas = document.createElement('canvas'));
-  canvas.width = g.width;
-  canvas.height = g.height;
+  // Render at 2x grid resolution, bilinearly interpolating the DEPTH FIELD
+  // itself (not just the colours), so the wet/dry contour is a smooth curve
+  // instead of a staircase of grid cells. A cell's depth value sits at the
+  // cell centre, so an output pixel centre at input-cell coordinate u is
+  // sampled at fx = u - 0.5; with u = (px + 0.5) / 2 that is px / 2 - 0.25.
+  // (Sampling at px / 2 instead would shift the water ~2 m east/south.)
+  const outW = g.width * 2;
+  const outH = g.height * 2;
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(g.width, g.height);
-  for (let i = 0; i < depths.length; i++) {
-    const d = depths[i];
-    const o = i * 4;
-    if (d > 0.001) {
-      // Solid water, not a see-through tint: even shallow water reads as
-      // water (0.75), deep water nearly opaque (0.95).
-      const a = Math.min(0.95, 0.75 + d * 0.2);
-      img.data[o] = 30; img.data[o + 1] = 64; img.data[o + 2] = 175;
-      img.data[o + 3] = Math.round(a * 255);
-    } else {
-      img.data[o + 3] = 0;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  // Dilate: a real puddle is often one or two grid cells, which is a
-  // couple of pixels on the map — invisible. Paint each wet cell's
-  // neighbours at a faint alpha so small amounts of water read as a
-  // visible patch instead of nothing.
-  for (let j = 0; j < g.height; j++) {
-    for (let i = 0; i < g.width; i++) {
-      if (depths[j * g.width + i] > 0.001) continue;
-      let near = false;
-      for (let dj = -1; dj <= 1 && !near; dj++) {
-        for (let di = -1; di <= 1; di++) {
-          const ni = i + di, nj = j + dj;
-          if (ni < 0 || nj < 0 || ni >= g.width || nj >= g.height) continue;
-          if (depths[nj * g.width + ni] > 0.001) { near = true; break; }
-        }
-      }
-      if (near) {
-        const o = (j * g.width + i) * 4;
-        img.data[o] = 29; img.data[o + 1] = 78; img.data[o + 2] = 216;
-        img.data[o + 3] = 38; // ~0.15 alpha halo around real water
+  const img = ctx.createImageData(outW, outH);
+  const data = img.data;
+  const W = g.width, H = g.height;
+  for (let py = 0; py < outH; py++) {
+    let fy = py / 2 - 0.25;
+    if (fy < 0) fy = 0; else if (fy > H - 1) fy = H - 1;
+    const y0 = Math.floor(fy), y1 = Math.min(y0 + 1, H - 1), ty = fy - y0;
+    const row0 = y0 * W, row1 = y1 * W;
+    const outRow = py * outW;
+    for (let px = 0; px < outW; px++) {
+      let fx = px / 2 - 0.25;
+      if (fx < 0) fx = 0; else if (fx > W - 1) fx = W - 1;
+      const x0 = Math.floor(fx), x1 = Math.min(x0 + 1, W - 1), tx = fx - x0;
+      const d00 = depths[row0 + x0], d10 = depths[row0 + x1];
+      const d01 = depths[row1 + x0], d11 = depths[row1 + x1];
+      const d = (d00 * (1 - tx) + d10 * tx) * (1 - ty) + (d01 * (1 - tx) + d11 * tx) * ty;
+      const o = (outRow + px) * 4;
+      if (d > 0.0001) {
+        // Smooth alpha ramp instead of the old blocky 1-cell halo: faint
+        // fringe below 1 mm, up to 0.75 at ~5 mm, then the usual rule to
+        // 0.95 for deep water. Solid royal blue, not a see-through tint.
+        let a;
+        if (d <= 0.001) a = (d / 0.001) * 0.35;
+        else if (d < 0.005) a = 0.35 + ((d - 0.001) / 0.004) * 0.40;
+        else a = Math.min(0.95, 0.75 + (d - 0.005) * 0.2);
+        data[o] = 30; data[o + 1] = 64; data[o + 2] = 175;
+        data[o + 3] = Math.round(a * 255);
+      } else {
+        data[o + 3] = 0;
       }
     }
   }
