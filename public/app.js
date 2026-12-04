@@ -634,6 +634,9 @@ function versionOptions(selectedId) {
 function renderProject() {
   destroyWater();
   destroyMap();
+  // The project page uses the full screen width (the list/new/FAQ
+  // pages stay in the narrow centred column).
+  document.querySelector('main')?.classList.add('wide');
   const p = state.project;
   const def = state.versions.find((v) => v.isDefault);
   const view = $('#view');
@@ -654,7 +657,7 @@ function renderProject() {
     </div>
 
     <div class="grid maprow">
-    <div class="card">
+    <div class="card water-compact">
       <h3>Water</h3>
       <p class="hint">A planning-grade water layer on the same elevation data as the
       3D terrain. <strong>Watershed</strong> runs water from sources you place
@@ -1145,6 +1148,9 @@ async function loadTerrain3D() {
       onTerrainClick: (lat, lon) => waterMapClick({ lat, lng: lon }),
     });
     btn.textContent = '3D terrain loaded';
+    // If water is already running (or a level set), show it on the 3D
+    // view as soon as it loads.
+    pushWaterTo3D();
   } catch (err) {
     state.terrainHandle = null;
     btn.disabled = false;
@@ -1156,6 +1162,8 @@ async function loadTerrain3D() {
 function destroyTerrain() {
   state.terrainHandle?.dispose();
   state.terrainHandle = null;
+  // Leaving the project page: back to the narrow centred layout.
+  document.querySelector('main')?.classList.remove('wide');
 }
 
 // --- Water layer ----------------------------------------------------------
@@ -1185,6 +1193,7 @@ function destroyWater() {
   if (w.timer) clearInterval(w.timer);
   if (w.overlay && state.map) { try { state.map.removeLayer(w.overlay); } catch { /* map going away */ } }
   if (w.sourceMarkers) w.sourceMarkers.forEach((m) => { if (state.map) { try { state.map.removeLayer(m); } catch { /* map going away */ } } });
+  state.terrainHandle?.setWaterDepths?.(null);
   state.water = null;
 }
 
@@ -1287,6 +1296,9 @@ function waterMapClick(latlng) {
       return;
     }
     if (bs) bs.textContent = `Brush: +${res.fillM3.toFixed(1)} m³ raised, ${res.cutM3.toFixed(1)} m³ cut.`;
+    // The brush reshaped the shared elevation grid — re-seat the 3D
+    // terrain on it so the stroke shows there too.
+    state.terrainHandle?.refreshElevations?.();
     if (w.sim) recreateSim();
     if (w.mode === 'level') renderLevelOverlay();
     else if (w.sim) renderWaterOverlay();
@@ -1413,12 +1425,29 @@ function clearWaterOverlay() {
   if (!w) return;
   if (w.overlay && state.map) { try { state.map.removeLayer(w.overlay); } catch { /* map going away */ } }
   w.overlay = null;
+  state.terrainHandle?.setWaterDepths?.(null);
 }
 
 function renderWaterOverlay() {
   const w = state.water;
   if (!w || !w.sim) return;
-  showWaterOverlay(w.sim.depthGrid());
+  const depths = w.sim.depthGrid();
+  showWaterOverlay(depths);
+  state.terrainHandle?.setWaterDepths?.(depths);
+}
+
+// Push whatever water is currently set (watershed depths or the level
+// plane) onto the 3D view — used when the 3D terrain first loads.
+function pushWaterTo3D() {
+  const w = state.water;
+  if (!w || w.mode === 'off' || !w.grid) return;
+  if (w.mode === 'watershed' && w.sim) {
+    state.terrainHandle?.setWaterDepths?.(w.sim.depthGrid());
+  } else if (w.mode === 'level' && w.levelM !== null && w.levelM !== undefined) {
+    const depths = new Float32Array(w.grid.elev.length);
+    for (let i = 0; i < depths.length; i++) depths[i] = Math.max(0, w.levelM - w.grid.elev[i]);
+    state.terrainHandle?.setWaterDepths?.(depths);
+  }
 }
 
 function renderLevelOverlay() {
@@ -1429,6 +1458,7 @@ function renderLevelOverlay() {
     depths[i] = Math.max(0, w.levelM - w.grid.elev[i]);
   }
   showWaterOverlay(depths);
+  state.terrainHandle?.setWaterDepths?.(depths);
 }
 
 function waterTick() {

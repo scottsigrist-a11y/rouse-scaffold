@@ -272,6 +272,8 @@
     }
     var THREE = window.THREE;
     var ex = opts.exaggeration || 4;
+    var waterMesh = null; // translucent water sheet (see below)
+    var lastDepths = null; // latest water depths, re-applied on exaggeration change
 
     setStatus(opts, 'Loading elevation data…');
     var eg = await ensureGrid(opts.bbox);
@@ -329,6 +331,7 @@
       pos.needsUpdate = true;
       geo.computeVertexNormals();
       repositionOverlays();
+      if (lastDepths) setWaterDepths(lastDepths);
     }
 
     // Overlays glued to the terrain: dots, badges, labels, boundary line.
@@ -398,6 +401,62 @@
     var material = new THREE.MeshStandardMaterial({ color: 0x9a8a68, roughness: 1, metalness: 0 });
     var mesh = new THREE.Mesh(geo, material);
     scene.add(mesh);
+
+    // Water surface: a translucent blue sheet that follows the terrain
+    // wherever the water model says there is depth, and hides below the
+    // ground elsewhere — so the watershed flow and the water level show
+    // on the 3D view in real time. Brush strokes show as reshaped ground
+    // (see refreshElevations, which re-reads the grid).
+    var waterGeo = geo.clone();
+    var waterPos = waterGeo.attributes.position;
+    var waterMat = new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+    waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh.visible = false;
+    scene.add(waterMesh);
+    disposables.push(waterGeo, waterMat);
+    // Vertex lon/lat, fixed for the life of the scene (only heights move).
+    var vLon = new Float32Array(waterPos.count);
+    var vLat = new Float32Array(waterPos.count);
+    for (var vi = 0; vi < waterPos.count; vi++) {
+      var vll = lonLatOfVertex(vi);
+      vLon[vi] = vll.lon; vLat[vi] = vll.lat;
+    }
+    // Bilinear sample of a depth array (same layout as the grid's elev:
+    // row 0 = north, col 0 = west) at a lon/lat.
+    function sampleDepth(depths, lon, lat) {
+      var fx = ((lon - g.minLon) / (g.maxLon - g.minLon)) * g.width - 0.5;
+      var fy = ((g.maxLat - lat) / (g.maxLat - g.minLat)) * g.height - 0.5;
+      var x0 = Math.floor(fx), y0 = Math.floor(fy);
+      var tx = fx - x0, ty = fy - y0;
+      function at(ix, iy) {
+        if (ix < 0) ix = 0; else if (ix >= g.width) ix = g.width - 1;
+        if (iy < 0) iy = 0; else if (iy >= g.height) iy = g.height - 1;
+        return depths[iy * g.width + ix];
+      }
+      var a = at(x0, y0), b = at(x0 + 1, y0), c = at(x0, y0 + 1), e = at(x0 + 1, y0 + 1);
+      return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + e * tx) * ty;
+    }
+    function setWaterDepths(depths) {
+      lastDepths = depths || null;
+      if (!waterMesh) return;
+      if (!depths) { waterMesh.visible = false; return; }
+      waterMesh.visible = true;
+      for (var i = 0; i < waterPos.count; i++) {
+        var d = sampleDepth(depths, vLon[i], vLat[i]);
+        if (d > 0.001) waterPos.setY(i, (baseElev[i] + d - g.min) * ex);
+        else waterPos.setY(i, (baseElev[i] - g.min) * ex - 5);
+      }
+      waterPos.needsUpdate = true;
+    }
+    // Re-read the ground from the (possibly brush-reshaped) grid and
+    // re-seat the terrain, overlays and water on it.
+    function refreshElevations() {
+      for (var i = 0; i < pos.count; i++) {
+        var ll = lonLatOfVertex(i);
+        baseElev[i] = sampleElev(g, ll.lon, ll.lat);
+      }
+      applyExaggeration();
+    }
 
     // Satellite drape, when it loads. Without it the mesh keeps its
     // plain earth colour — still usable.
@@ -641,6 +700,8 @@
         controls.update();
       },
       resize: resize,
+      setWaterDepths: setWaterDepths,
+      refreshElevations: refreshElevations,
       setVisibleSpots: function (ranks) {
         var list = ranks || null; // null = show all
         Object.keys(markerObjs).forEach(function (rank) {
