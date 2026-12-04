@@ -28,6 +28,47 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
+// --- FAQ: what the finds mean, and what to look for on the ground --------
+// The detector only ever produces two kinds of flag — a low mound or a
+// shallow depression. It finds shapes, not history: it cannot tell a
+// collapsed cabin from a natural rise. That is what eyes on the ground
+// are for. The same content is printed at the end of the PDF field
+// report, so it travels with the flags into the field.
+const FAQ = [
+  {
+    title: 'Low mound — what is it?',
+    body: 'What the machine saw: a compact rise in the ground, usually around 1 metre high and about 10 square metres across, standing out from the flatter land around it. ' +
+      'What it might be: a collapsed stone or adobe building, where fallen walls have settled into a low heap; a foundation buried under rubble; a midden, an old rubbish heap, often rich in broken pottery and glass; a burial mound; or something natural — a natural rise, an old anthill, a burrow mound, a patch of hard caliche. ' +
+      'What to look for on the ground: stones lying in a line or a right angle; pale hard lumps of melted adobe; fragments of glass, pottery or metal; soil that is darker or softer than the ground around it; a shape too regular to be natural. A real structure usually shows more than one of these at once.',
+  },
+  {
+    title: 'Shallow depression — what is it?',
+    body: 'What the machine saw: a compact dip in the ground, usually around 1 metre deep and about 10 square metres across. ' +
+      'What it might be: a cistern or well, often lined with stone; a cellar or dugout; a pit house; a borrow pit, where earth was dug out to make adobe bricks; or something natural — a swale, a sinkhole, an animal wallow, a patch of erosion. ' +
+      'What to look for on the ground: a regular round or rectangular shape; a rim of stone, or a raised lip of dug earth around the edge; ground that holds water after rain; broken pottery or glass around the rim rather than in the middle.',
+  },
+  {
+    title: 'Why are most flags natural?',
+    body: 'The machine finds shapes, not history. On ground where we know the answers, only 1 in 20 of the top flags turned out to be a real structure — the other 19 were natural rises and dips. That is normal for this kind of search, and it is why every flag is a candidate to check in person, not a find. The list is ranked so the most promising ground gets visited first — work down from the top.',
+  },
+  {
+    title: 'What should I do when something looks real?',
+    body: 'Stop and record it before you touch anything. Photograph it with something for scale — a boot, a notebook, a tape measure. Note the GPS point. Do not dig, and do not take anything without the landowner\'s say-so — on public land, digging or collecting is illegal, and on private land it is the landowner\'s call. Tell the landowner what you found. And keep the location private — never publish it or share it outside the project.',
+  },
+  {
+    title: 'What can the machine not see?',
+    body: 'Anything buried with no bump or dip on the surface — the machine only reads the shape of the ground. A jacal hut, built of wooden poles plastered with mud, leaves almost no mound once the poles rot. Thick brush hides everything. So look around between the flags too: a line of stones, a right angle, a scatter of glass or pottery are all worth stopping for even when the machine said nothing.',
+  },
+  {
+    title: 'How do I work through a flag list in the field?',
+    body: 'Visit the highest-ranked flags first — that is the order the report gives you. At each one, walk the ground slowly in a widening circle and look for the signs above. Mark each flag as you go: nothing there, natural, or worth a second look — and write down what you saw. If a flag turns out to be a real structure, note exactly what kind of remains they are and where, and keep it in the project, not in a public post.',
+  },
+  {
+    title: 'Why are locations kept private?',
+    body: 'Because a published location is a looted location. Archaeological sites are protected by law on public land, and on private land they are the landowner\u2019s heritage. Rouse never puts coordinates in shared links or public pages — they live only inside the project, and the PDF report says so on its first page.',
+  },
+];
+
 // --- API -----------------------------------------------------------------
 async function api(path, { method = 'GET', body = undefined } = {}) {
   const res = await fetch(path, {
@@ -77,6 +118,7 @@ function route() {
   const [, view, id] = hash.split('/');
   if (view === 'project' && id) return showProject(id);
   if (view === 'new') return showNew();
+  if (view === 'faq') return showFaq();
   return showList();
 }
 window.addEventListener('hashchange', route);
@@ -92,6 +134,7 @@ async function boot() {
     state.versions = (await api('/api/versions')).versions;
     $('#nav-projects').onclick = () => { location.hash = '#/'; };
     $('#nav-new').onclick = () => { location.hash = '#/new'; };
+    $('#nav-faq').onclick = () => { location.hash = '#/faq'; };
     route();
   } catch (err) {
     $('#view').innerHTML = `<div class="error"><strong>Could not load the app.</strong><br>${esc(err.message)}</div>`;
@@ -206,6 +249,26 @@ async function renderQueue() {
 function defaultVersionLabel() {
   const d = state.versions.find((v) => v.isDefault);
   return d ? d.label : '—';
+}
+
+// --- FAQ ------------------------------------------------------------------
+function showFaq() {
+  stopPolling();
+  destroyMap();
+  const view = $('#view');
+  view.innerHTML = `
+    <h2>Field guide — what the finds mean</h2>
+    <p>The detector only ever produces two kinds of flag: a low mound or a
+    shallow depression. It finds shapes, not history — it cannot tell a
+    collapsed cabin from a natural rise. That is what eyes on the ground
+    are for. The same guide is printed at the end of every PDF field
+    report, so it travels with the flags into the field.</p>
+    ${FAQ.map((f) => `
+      <div class="card">
+        <h3>${esc(f.title)}</h3>
+        <p>${esc(f.body)}</p>
+      </div>`).join('')}
+    <p><a href="#/">← All projects</a></p>`;
 }
 
 // --- New project ----------------------------------------------------------
@@ -747,7 +810,9 @@ function renderResults() {
     analysis took ${fmtDuration(run.elapsedSec)} (estimated ${fmtDuration(run.estimateSec)}).</p>
     <p class="hint">Every flag below is a <strong>candidate to check in person</strong>, not a confirmed site.
     On verified ground the current detector's top-20 hit rate is 1 in 20 — most flags are natural terrain.
-    The list is prioritised so the most promising ground is visited first.</p>
+    The list is prioritised so the most promising ground is visited first.
+    Not sure what a flag means, or what to look for at one? See the
+    <a href="#/faq">field guide</a> — it is also printed at the end of the PDF report.</p>
     <div class="toolbar">
       <button class="btn" id="btn-pdf">Download PDF report</button>
     </div>
@@ -976,6 +1041,18 @@ async function downloadPdf() {
           line(`[${label} image unavailable]`, 10, 14);
         }
       }
+    }
+    // Field guide — the same FAQ as the in-app page, so it travels with
+    // the flags into the field where there may be no signal.
+    doc.addPage();
+    y = M;
+    line('Field guide — what the flags mean', 14, 20, true);
+    line('The detector only ever produces two kinds of flag: a low mound or a shallow depression. It finds shapes, not history — it cannot tell a collapsed cabin from a natural rise. That is what eyes on the ground are for.');
+    y += 6;
+    for (const f of FAQ) {
+      line(f.title, 12, 16, true);
+      line(f.body);
+      y += 6;
     }
     doc.save(`${p.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-field-report.pdf`);
   } catch (err) {
