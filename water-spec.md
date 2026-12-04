@@ -66,7 +66,19 @@ All internal maths is SI: metres, cubic metres, seconds. Display conversions
   contour jogs only 0.11 cells and sits 0.23 cells out. Final alpha = depth
   ramp x smoothstep(m, 0.15, 0.55): a ~3 m soft fade centred on the true
   shoreline, and a 1-cell puddle still renders as a soft blob (mask 1 at
-  its centre).
+  its centre). Blurring the MASK was tried the same day and REJECTED:
+  it barely reduced a ragged edge (Node jog 1.99 -> 1.47 cells) while
+  killing 1-cell puddles (alpha 0.95 -> 0.03), so it was reverted before
+  pushing. Live check Dec 4 (after the mask fix): the south end is a
+  genuinely smooth curve, but the upper stretch still shows ~5 softened
+  5-6 m jogs — the wet cells themselves follow the ragged 8 m bank there,
+  and no rendering trick removes those without lying about where the
+  water is. Scott chose the 4 m grid (Dec 4): MAX_SAMPLES 480 -> 960 in
+  `terrain3d.js`, so the grid is ~768x768 / ~4 m cells on a typical ~3 km
+  project. Node probe Dec 4: create 742 ms one-time, sim step 17.5 ms at
+  5x / 66.5 ms at 20x, overlay 2x pass 58 ms, heap 96 MB — all well inside
+  the 1 s tick. Watch in the live check: the 3D mesh is now ~590k
+  vertices x2 (terrain + water), which the probe did not measure.
 - 3D: no mesh change. The terrain and water meshes adopt the finer grid
   automatically (one vertex per cell), and `setWaterDepths` already
   bilinear-samples depths, so the 3D shoreline is finer with no extra
