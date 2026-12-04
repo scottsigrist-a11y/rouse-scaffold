@@ -663,7 +663,8 @@ function renderProject() {
       3D terrain. <strong>Watershed</strong> runs water from sources you place
       on the map and watches it follow the ground; <strong>Water level</strong>
       raises a flat water plane over everything below it. The brush reshapes
-      the ground the water model sees — it does not change the 3D view.
+      the ground — the water model and the 3D terrain both show the new
+      shape, and the water on the 3D terrain updates live as it flows.
       Flow follows steepest descent on the elevation grid, so results are
       only as accurate as the grid.
       <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
