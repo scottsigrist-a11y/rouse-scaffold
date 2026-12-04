@@ -1484,11 +1484,23 @@ function depthCanvas(depths) {
   const g = w.grid;
   const canvas = w.overlayCanvas || (w.overlayCanvas = document.createElement('canvas'));
   // Render at 2x grid resolution, bilinearly interpolating the DEPTH FIELD
-  // itself (not just the colours), so the wet/dry contour is a smooth curve
-  // instead of a staircase of grid cells. A cell's depth value sits at the
-  // cell centre, so an output pixel centre at input-cell coordinate u is
-  // sampled at fx = u - 0.5; with u = (px + 0.5) / 2 that is px / 2 - 0.25.
+  // itself (not just the colours). A cell's depth value sits at the cell
+  // centre, so an output pixel centre at input-cell coordinate u is sampled
+  // at fx = u - 0.5; with u = (px + 0.5) / 2 that is px / 2 - 0.25.
   // (Sampling at px / 2 instead would shift the water ~2 m east/south.)
+  // The shoreline is NOT drawn from the depth field: at a steep channel
+  // bank the depth jumps from 0 to metres in one cell, so the visible
+  // d~1 mm contour hugs the dry cell centres and still reads as a
+  // staircase (live check Dec 4: 6-9 m steps after the 2x upsampling
+  // alone; Node test: that contour jogs 0.5 cells row to row). Instead the
+  // edge comes from a 0/1 wet MASK, bilinearly sampled the same way: the
+  // mask's mid levels straddle the true boundary whatever the depth, so
+  // its m=0.35 contour jogs only 0.11 cells and sits 0.23 cells out
+  // (Node test, Dec 4). Alpha = depth ramp x smoothstep(m, 0.15, 0.55):
+  // a ~3 m soft fade centred on the true shoreline, and a 1-cell puddle
+  // still renders as a soft blob (mask 1 at its centre). Blurring the
+  // DEPTH field was tried first and rejected: one pass barely reduced the
+  // jog (0.50 -> 0.48 cells) while pushing the shoreline ~2 cells out.
   const outW = g.width * 2;
   const outH = g.height * 2;
   canvas.width = outW;
@@ -1497,6 +1509,9 @@ function depthCanvas(depths) {
   const img = ctx.createImageData(outW, outH);
   const data = img.data;
   const W = g.width, H = g.height;
+  const n = W * H;
+  const mask = w.wetMask && w.wetMask.length === n ? w.wetMask : (w.wetMask = new Float32Array(n));
+  for (let k = 0; k < n; k++) mask[k] = depths[k] > 0.001 ? 1 : 0;
   for (let py = 0; py < outH; py++) {
     let fy = py / 2 - 0.25;
     if (fy < 0) fy = 0; else if (fy > H - 1) fy = H - 1;
@@ -1510,15 +1525,20 @@ function depthCanvas(depths) {
       const d00 = depths[row0 + x0], d10 = depths[row0 + x1];
       const d01 = depths[row1 + x0], d11 = depths[row1 + x1];
       const d = (d00 * (1 - tx) + d10 * tx) * (1 - ty) + (d01 * (1 - tx) + d11 * tx) * ty;
+      const m00 = mask[row0 + x0], m10 = mask[row0 + x1];
+      const m01 = mask[row1 + x0], m11 = mask[row1 + x1];
+      const m = (m00 * (1 - tx) + m10 * tx) * (1 - ty) + (m01 * (1 - tx) + m11 * tx) * ty;
       const o = (outRow + px) * 4;
-      if (d > 0.0001) {
-        // Smooth alpha ramp instead of the old blocky 1-cell halo: faint
-        // fringe below 1 mm, up to 0.75 at ~5 mm, then the usual rule to
-        // 0.95 for deep water. Solid royal blue, not a see-through tint.
+      if (d > 0.0001 && m > 0.15) {
+        // Depth ramp: faint fringe below 1 mm, up to 0.75 at ~5 mm, then
+        // the usual rule to 0.95 for deep water. Solid royal blue.
         let a;
         if (d <= 0.001) a = (d / 0.001) * 0.35;
         else if (d < 0.005) a = 0.35 + ((d - 0.001) / 0.004) * 0.40;
         else a = Math.min(0.95, 0.75 + (d - 0.005) * 0.2);
+        // Edge fade from the mask: 0 below m=0.15, 1 above m=0.55.
+        const t = Math.min(1, Math.max(0, (m - 0.15) / 0.4));
+        a *= t * t * (3 - 2 * t);
         data[o] = 30; data[o + 1] = 64; data[o + 2] = 175;
         data[o + 3] = Math.round(a * 255);
       } else {

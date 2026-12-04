@@ -50,12 +50,23 @@ All internal maths is SI: metres, cubic metres, seconds. Display conversions
 - Flat overlay (`depthCanvas` in `app.js`): renders at 2x grid resolution by
   bilinearly interpolating the DEPTH FIELD (cell values sit at cell centres,
   so an output pixel centre at input-cell coordinate u is sampled at
-  u - 0.5). The 1 mm wet threshold then traces a smooth curve, not a
-  staircase. The old blocky 1-cell halo is gone; alpha ramps smoothly from 0
+  u - 0.5). The old blocky 1-cell halo is gone; alpha ramps smoothly from 0
   at depth <= 0 to 0.35 at 1 mm, 0.75 at ~5 mm, then `min(0.95,
   0.75 + (d - 0.005) * 0.2)` for deep water. Solid royal blue (30,64,175).
   Shared by the sim and level mode — it works for any depth array over the
-  grid.
+  grid. CORRECTIONS (Dec 4, live check + Node tests): the 2x upsampling
+  ALONE did not smooth the shoreline — on the steep river bank the depth
+  jumps from 0 to metres in one cell, so the visible d~1 mm contour hugged
+  the dry cell centres and still read as 6-9 m stair-steps (Node: that
+  contour jogs 0.50 cells row to row). Blurring the DEPTH field was tried
+  and REJECTED the same day: one pass barely reduced the jog (0.50 -> 0.48
+  cells) while pushing the shoreline ~2 cells outward. What shipped instead
+  is a 0/1 wet MASK, bilinearly sampled alongside the depths: the mask's
+  mid levels straddle the true boundary whatever the depth, so its m=0.35
+  contour jogs only 0.11 cells and sits 0.23 cells out. Final alpha = depth
+  ramp x smoothstep(m, 0.15, 0.55): a ~3 m soft fade centred on the true
+  shoreline, and a 1-cell puddle still renders as a soft blob (mask 1 at
+  its centre).
 - 3D: no mesh change. The terrain and water meshes adopt the finer grid
   automatically (one vertex per cell), and `setWaterDepths` already
   bilinear-samples depths, so the 3D shoreline is finer with no extra
