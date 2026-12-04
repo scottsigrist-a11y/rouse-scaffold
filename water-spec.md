@@ -27,6 +27,14 @@ Row 0 is the northernmost row. Cell (i, j) centre:
 `lon = minLon + (i + 0.5) / width * (maxLon - minLon)`,
 `lat = maxLat - (j + 0.5) / height * (maxLat - minLat)`.
 
+The bounds are the TRUE bounds of the data — the tile extent the elevation
+tiles were stitched from. They are NOT the requested bbox: the tiles extend
+past the requested bbox on every side, so reporting the requested bbox as
+the bounds shifts every source, flow path and overlay by hundreds of metres
+from the real topography (the flat map's water did not follow the topo
+contours). The grid therefore covers a little more ground than was asked
+for. (Corrected Dec 4.)
+
 All internal maths is SI: metres, cubic metres, seconds. Display conversions
 (gallons, acres, cubic yards, feet) happen only in the stats output.
 
@@ -125,14 +133,23 @@ State per cell: water volume in cubic metres (`Float32Array`, start all zero).
   3. Route as a kinematic wave: water moves at a finite velocity, so it
      advances a limited number of cells per step and stays visible along
      the path instead of teleporting to the outlet. Each cell passes a
-     fraction f of its flowable water to its D8 downslope neighbour,
-     f = min(1, 0.1 m/s * dtSimSeconds / cellSizeM). SNAPSHOT routing:
-     every cell's outflow is computed from its volume at the START of the
-     step, and all moves are applied at once. (Processing cells in
-     descending FILLED-elevation order with live volumes lets a cell pass
-     on water it just received in the same step, so the flow cascades
-     down its whole path and out of the grid in one step — on sloping
-     ground nothing ever visibly ponded or flowed. Corrected Dec 3.)
+     fraction f of its flowable water to its D8 downslope neighbour.
+     SNAPSHOT routing: every cell's outflow is computed from its volume
+     at the START of a routing pass, and all moves are applied at once.
+     (Processing cells in descending FILLED-elevation order with live
+     volumes lets a cell pass on water it just received in the same step,
+     so the flow cascades down its whole path and out of the grid in one
+     step — on sloping ground nothing ever visibly ponded or flowed.
+     Corrected Dec 3.) MULTI-HOP: the wave travels
+     hops = 0.1 m/s * dtSimSeconds / cellSizeM cells per step, which is
+     more than one cell when the time scale is high. A single one-cell hop
+     per step moves the water far slower than the wave speed, so at high
+     inflow the water piles up near the source into absurd depths (80 m
+     seen on Albany at 50000 GPM x3, 20x) instead of spreading and
+     draining. So the routing pass is repeated: floor(hops) passes moving
+     all the excess one cell each, then one pass moving the fractional
+     remainder. At 1x hops < 1, so this is exactly one pass with
+     f = hops — the original behaviour. (Corrected Dec 4.)
      If the neighbour is an outlet (-2), the passing fraction leaves the
      grid and is counted as outflow. Water is never created or destroyed
      except by the stated losses and outflow — the step must conserve

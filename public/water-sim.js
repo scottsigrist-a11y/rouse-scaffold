@@ -330,20 +330,35 @@
       // 3. Route as a kinematic wave: water moves at a finite velocity, so
       // it advances a limited number of cells per step and stays visible
       // along the path instead of teleporting to the outlet. Each cell
-      // passes a fraction f of its water to its D8 downslope neighbour,
-      // f = min(1, velocity * dtSim / cellSize).
+      // passes a fraction f of its water to its D8 downslope neighbour.
       //
       // Snapshot routing: every cell's outflow is computed from its
-      // volume at the START of the step, and all moves are applied at
+      // volume at the START of a pass, and all moves are applied at
       // once. (The old code processed cells in descending elevation
       // order with live volumes, so a cell passed on water it had just
       // received in the same step — the flow cascaded down its whole
       // path and out of the grid in a single step. On sloping ground
       // nothing ever visibly ponded or flowed; only depressions held
       // water. This is the fix for that.)
+      //
+      // Multi-hop: the wave travels velocity*dtSim metres per step, which
+      // is hops = velocity*dtSim/cellSize cells — more than one cell when
+      // the time scale is high. A single one-cell hop per step would move
+      // the water far slower than the wave speed, so at high inflow the
+      // water piles up near the source into absurd depths (80 m seen on
+      // Albany at 50000 GPM x3, 20x) instead of spreading and draining.
+      // So the routing pass is repeated: fullHops passes moving all the
+      // excess one cell each, then one pass moving the fractional
+      // remainder. At 1x hops < 1, so this is exactly one pass with
+      // f = hops — the original behaviour.
       const velocityMs = 0.1; // nominal overland-flow velocity, m/s
-      const frac = Math.min(1, (velocityMs * dtSimSeconds) / cellSizeM);
-      if (frac > 0) {
+      const hops = (velocityMs * dtSimSeconds) / cellSizeM;
+      const fullHops = Math.floor(hops);
+      const fracRem = hops - fullHops;
+      const passes = fullHops + (fracRem > 0 ? 1 : 0);
+      for (let pass = 0; pass < passes; pass++) {
+        const frac = pass < fullHops ? 1 : fracRem;
+        if (frac <= 0) continue;
         routeDelta.fill(0);
         for (let k = 0; k < nCells; k++) {
           const idx = cellIndices[k];

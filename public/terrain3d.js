@@ -253,17 +253,28 @@
   // brush is the only writer.) cellSizeM is the mean of the east-west
   // and north-south cell sizes (the cells are square in degrees, not in
   // metres, at this latitude).
+  //
+  // The bounds are the grid's TRUE bounds (g.bounds, the tile extent
+  // the data was stitched from), NOT the requested expanded bbox eb.
+  // fetchGrid returns data covering the whole tiles it fetched, which
+  // extend past eb on every side — so a cell's data is the elevation at
+  // the lon/lat the tile extent says, not the lon/lat eb says. Reporting
+  // eb as the bounds shifted every source, flow path and overlay by
+  // hundreds of metres from the real topography (the flat map's water
+  // did not follow the topo contours, and the 3D water sat on the wrong
+  // ground). The water layer therefore covers the tile extent, which is
+  // a little larger than the requested bbox.
   async function getWaterGrid(bbox) {
     var eg = await ensureGrid(bbox);
-    var g = eg.grid, b = eg.eb;
-    var latC = (b.minLat + b.maxLat) / 2;
+    var g = eg.grid, gb = g.bounds;
+    var latC = (gb.minLat + gb.maxLat) / 2;
     var kx = METERS_PER_DEG_LAT * Math.cos((latC * Math.PI) / 180);
-    var cellXM = ((b.maxLon - b.minLon) * kx) / g.width;
-    var cellYM = ((b.maxLat - b.minLat) * METERS_PER_DEG_LAT) / g.height;
+    var cellXM = ((gb.maxLon - gb.minLon) * kx) / g.width;
+    var cellYM = ((gb.maxLat - gb.minLat) * METERS_PER_DEG_LAT) / g.height;
     return {
       elev: g.grid, width: g.width, height: g.height,
       cellSizeM: (cellXM + cellYM) / 2,
-      minLon: b.minLon, maxLon: b.maxLon, minLat: b.minLat, maxLat: b.maxLat,
+      minLon: gb.minLon, maxLon: gb.maxLon, minLat: gb.minLat, maxLat: gb.maxLat,
       min: g.min, max: g.max, mean: g.mean,
     };
   }
@@ -425,11 +436,13 @@
     }
     // Bilinear sample of a depth array (same layout as the grid's elev:
     // row 0 = north, col 0 = west; cell centres at (i+0.5)/width) at a
-    // lon/lat. The bounds are the expanded bbox eb — the grid object
-    // itself carries them only under .bounds, not as g.minLon.
+    // lon/lat. The bounds are the grid's TRUE bounds (g.bounds, the tile
+    // extent the data covers) — the water grid reports those, not the
+    // requested expanded bbox eb, which is smaller than the data.
+    var gb = g.bounds;
     function sampleDepth(depths, lon, lat) {
-      var fx = ((lon - eb.minLon) / (eb.maxLon - eb.minLon)) * g.width - 0.5;
-      var fy = ((eb.maxLat - lat) / (eb.maxLat - eb.minLat)) * g.height - 0.5;
+      var fx = ((lon - gb.minLon) / (gb.maxLon - gb.minLon)) * g.width - 0.5;
+      var fy = ((gb.maxLat - lat) / (gb.maxLat - gb.minLat)) * g.height - 0.5;
       var x0 = Math.floor(fx), y0 = Math.floor(fy);
       var tx = fx - x0, ty = fy - y0;
       function at(ix, iy) {
