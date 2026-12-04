@@ -1485,9 +1485,11 @@ function updateWaterStats() {
   }
   if (!w.sim) { el.textContent = w.sources.length ? '' : 'No sources yet — click the map to add one, then Run.'; return; }
   const s = w.sim.stats();
+  const dbg = state.terrainHandle?.getWaterDebug?.();
+  const dbgTxt = dbg ? ` 3D water: ${dbg.wetVerts} vertices wet, deepest ${(dbg.maxDepthM * 1000).toFixed(0)} mm.` : '';
   el.textContent = `Sim time ${Math.round(s.simMinutes)} min · wet ${s.wetAreaAcres.toFixed(2)} acres · ` +
     `on the ground ${s.totalVolumeM3.toFixed(1)} m³ (${Math.round(s.totalVolumeGal).toLocaleString()} gal) · ` +
-    `outflow ${s.outflowM3.toFixed(1)} m³ · max depth ${(s.maxDepthM * 1000).toFixed(0)} mm.`;
+    `outflow ${s.outflowM3.toFixed(1)} m³ · max depth ${(s.maxDepthM * 1000).toFixed(0)} mm.${dbgTxt}`;
 }
 
 function updateTerrainReadout() {

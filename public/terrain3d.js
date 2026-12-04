@@ -440,14 +440,17 @@
       var a = at(x0, y0), b = at(x0 + 1, y0), c = at(x0, y0 + 1), e = at(x0 + 1, y0 + 1);
       return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + e * tx) * ty;
     }
+    var waterWetCount = 0; // 3D vertices above 1 mm in the last setWaterDepths
+    var waterMaxDepth = 0; // deepest sampled depth (m) in the last setWaterDepths
     function setWaterDepths(depths) {
       lastDepths = depths || null;
       if (!waterMesh) return;
-      if (!depths) { waterMesh.visible = false; return; }
+      if (!depths) { waterMesh.visible = false; waterWetCount = 0; waterMaxDepth = 0; return; }
       waterMesh.visible = true;
+      waterWetCount = 0; waterMaxDepth = 0;
       for (var i = 0; i < waterPos.count; i++) {
         var d = sampleDepth(depths, vLon[i], vLat[i]);
-        if (d > 0.001) waterPos.setY(i, (baseElev[i] + d - g.min) * ex);
+        if (d > 0.001) { waterWetCount++; if (d > waterMaxDepth) waterMaxDepth = d; waterPos.setY(i, (baseElev[i] + d - g.min) * ex); }
         else waterPos.setY(i, (baseElev[i] - g.min) * ex - 5);
       }
       waterPos.needsUpdate = true;
@@ -705,6 +708,7 @@
       },
       resize: resize,
       setWaterDepths: setWaterDepths,
+      getWaterDebug: function () { return { wetVerts: waterWetCount, maxDepthM: waterMaxDepth }; },
       refreshElevations: refreshElevations,
       setVisibleSpots: function (ranks) {
         var list = ranks || null; // null = show all
