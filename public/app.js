@@ -1472,7 +1472,7 @@ function wireWater() {
 
 function initDetailMap() {
   const p = state.project;
-  const map = L.map('detail-map').setView(
+  const map = L.map('detail-map', { scrollWheelZoom: false }).setView(
     [p.addressValidated.lat, p.addressValidated.lon], 13);
   const satellite = L.tileLayer(state.config.mapTileUrl, {
     attribution: state.config.mapAttribution, maxZoom: 19,
@@ -1527,7 +1527,7 @@ function renderBoundaryLabels() {
     const tip = L.tooltip({
       permanent: true,
       direction: lat > centroid.lat ? 'top' : 'bottom',
-      offset: L.point(lon < centroid.lon ? 90 : -90, 0),
+      offset: L.point(lon < centroid.lon ? 75 : -75, 0),
       className: 'boundary-label', interactive: false,
     })
       .setLatLng([lat, lon])

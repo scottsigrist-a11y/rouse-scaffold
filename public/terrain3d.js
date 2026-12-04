@@ -487,7 +487,7 @@
         // badges spread sideways (±30 m by rank), so two spots at nearly
         // the same ground position cannot sit exactly behind one another.
         var badgeY = 60 + (a.rank % 4) * 15;
-        var spreadM = ((a.rank % 3) - 1) * 30;
+        var spreadM = ((a.rank % 3) - 1) * 60;
         var badgeLon = a.lon + spreadM / (111000 * Math.cos((a.lat * Math.PI) / 180));
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },
@@ -513,7 +513,7 @@
         var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
         disposables.push(tex, sprite.material);
         overlayPoint(sprite, badgeLon, a.lat, badgeY);
-        sprite.scale.set(110, 110, 1);
+        sprite.scale.set(150, 150, 1);
         sprite.userData.rank = a.rank;
         scene.add(sprite);
         sprites.push(sprite);
