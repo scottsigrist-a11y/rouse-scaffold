@@ -299,7 +299,8 @@ function showNew() {
         <input id="f-address" placeholder="Street address, or place name and county">
         <div class="toolbar">
           <button class="btn" id="btn-validate">Validate address</button>
-          <span class="hint">The address must resolve before the project can be saved.</span>
+          <button class="btn" id="btn-use-centre">Use map centre</button>
+          <span class="hint">The address must resolve before the project can be saved — or pan the map to the property and use the map centre instead. Works anywhere, including Colorado.</span>
         </div>
         <div id="validate-out"></div>
         <div id="save-out"></div>
@@ -310,8 +311,11 @@ function showNew() {
       </div>
       <div class="card">
         <h3>Property boundary</h3>
-        <p class="hint">Click the map to select the county parcel at that point.
-        If no parcel is found there, draw the boundary as a rectangle.
+        <p class="hint">Click the map to select the county parcel at that point —
+        the parcel service covers Texas only, and it is unreliable even there.
+        Anywhere else (including Colorado), or if no parcel is found, draw the
+        boundary as a rectangle or place a fixed-size rectangle below — that
+        works anywhere in the US.
         Current limit: <strong>${state.config.maxAcres} acres</strong>.</p>
         <p class="hint">Or place a fixed-size rectangle: pick a size, then click the map to drop a square of that area, centred on the click.</p>
         <div class="toolbar" id="size-row">
@@ -328,6 +332,7 @@ function showNew() {
     </div>`;
   initNewMap();
   $('#btn-validate').onclick = validateAddress;
+  $('#btn-use-centre').onclick = useMapCentre;
   $('#btn-draw').onclick = () => setDrawMode(true);
   $('#btn-clear-boundary').onclick = clearBoundary;
   $('#btn-save').onclick = saveNewProject;
@@ -410,6 +415,21 @@ async function validateAddress() {
   } catch (err) {
     out.innerHTML = `<div class="error">${esc(err.message)}</div>`;
   }
+}
+
+function useMapCentre() {
+  const map = state.map;
+  if (!map) return;
+  const c = map.getCenter();
+  const typed = $('#f-address').value.trim();
+  state.validated = {
+    displayName: typed || `Map pin ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`,
+    lat: c.lat,
+    lon: c.lng,
+  };
+  $('#save-out').innerHTML =
+    `<div class="ok-note">Location set from the map centre: ${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}${typed ? ` — saved as “${esc(typed)}”` : ''}.</div>`;
+  updateSaveButton();
 }
 
 function updateSaveButton() {
@@ -693,7 +713,7 @@ function renderProject() {
       <div id="water-watershed" style="display:none">
         <div class="toolbar">
           <label for="water-gpm" style="margin:0">Flow per source (GPM)</label>
-          <input type="number" id="water-gpm" value="10" min="0" step="1" style="width:80px">
+          <input type="number" id="water-gpm" value="50" min="0" step="1" style="width:80px">
           <label style="margin:0">Time scale</label>
           <button class="btn small" data-ts="2">2×</button>
           <button class="btn small" data-ts="5">5×</button>
@@ -998,6 +1018,8 @@ function renderStats() {
     .match(/([A-Z][a-z]+(?: [A-Z][a-z]+)?) County/);
   const county = countyMatch ? countyMatch[1] : null;
   const countySlug = county ? county.toLowerCase().replace(/ /g, '-') : null;
+  // The Handbook is a Texas publication — only link it for Texas ground.
+  const inTexas = /Texas/i.test(p.addressValidated?.displayName || p.address || '');
   const topoLink = (lat != null && lon != null)
     ? `https://ngmdb.usgs.gov/topoview/viewer/#15/${lat.toFixed(5)}/${lon.toFixed(5)}`
     : null;
@@ -1018,7 +1040,7 @@ function renderStats() {
     <ul>
       ${topoLink ? `<li><a href="${topoLink}" target="_blank" rel="noopener">USGS historical topographic maps for this spot (topoView)</a> — old editions show buildings, roads and place names that are gone today.</li>` : ''}
       <li><a href="https://edits.nationalmap.gov/apps/gaz-domestic/public/search/names" target="_blank" rel="noopener">USGS Geographic Names (GNIS) search</a> — named cemeteries, churches, schools and settlements near the property.</li>
-      ${countySlug ? `<li><a href="https://www.tshaonline.org/handbook/entries/${countySlug}-county" target="_blank" rel="noopener">Handbook of Texas — ${esc(county)} County</a> — settlement history for the county.</li>` : ''}
+      ${countySlug && inTexas ? `<li><a href="https://www.tshaonline.org/handbook/entries/${countySlug}-county" target="_blank" rel="noopener">Handbook of Texas — ${esc(county)} County</a> — settlement history for the county.</li>` : ''}
     </ul>`;
 }
 
@@ -1234,7 +1256,15 @@ function setWaterMode(mode) {
 
 function waterMapClick(latlng) {
   const w = state.water;
-  if (!w || w.mode === 'off' || !w.grid || !window.RouseWater) return;
+  if (!w || w.mode === 'off' || !window.RouseWater) return;
+  if (!w.grid) {
+    // The grid is still loading (a few seconds the first time). Say so
+    // and start the load, instead of dropping the click silently.
+    const bs = $('#water-brush-status');
+    if (bs) bs.textContent = 'Still loading the elevation data — click again in a moment.';
+    ensureWaterGrid().catch(() => {});
+    return;
+  }
   if (w.brushArm !== 0) {
     const res = window.RouseWater.applyBrush(w.grid, latlng.lat, latlng.lng, w.brushRadius, w.brushArm * w.brushDelta);
     const bs = $('#water-brush-status');
@@ -1251,7 +1281,7 @@ function waterMapClick(latlng) {
     return;
   }
   if (w.mode === 'watershed') {
-    const gpm = parseFloat($('#water-gpm')?.value) || 10;
+    const gpm = parseFloat($('#water-gpm')?.value) || 50;
     w.sources.push({ lat: latlng.lat, lon: latlng.lng, gpm });
     if (!w.sim) recreateSim();
     else w.sim.addSource(latlng.lat, latlng.lng, gpm);
@@ -1325,6 +1355,29 @@ function depthCanvas(depths) {
     }
   }
   ctx.putImageData(img, 0, 0);
+  // Dilate: a real puddle is often one or two grid cells, which is a
+  // couple of pixels on the map — invisible. Paint each wet cell's
+  // neighbours at a faint alpha so small amounts of water read as a
+  // visible patch instead of nothing.
+  for (let j = 0; j < g.height; j++) {
+    for (let i = 0; i < g.width; i++) {
+      if (depths[j * g.width + i] > 0.001) continue;
+      let near = false;
+      for (let dj = -1; dj <= 1 && !near; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const ni = i + di, nj = j + dj;
+          if (ni < 0 || nj < 0 || ni >= g.width || nj >= g.height) continue;
+          if (depths[nj * g.width + ni] > 0.001) { near = true; break; }
+        }
+      }
+      if (near) {
+        const o = (j * g.width + i) * 4;
+        img.data[o] = 29; img.data[o + 1] = 78; img.data[o + 2] = 216;
+        img.data[o + 3] = 38; // ~0.15 alpha halo around real water
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   return canvas;
 }
 
@@ -1380,7 +1433,7 @@ function updateWaterStats() {
   if (w.mode === 'level') {
     const ls = window.RouseWater.levelStats(w.grid, w.levelM);
     el.textContent = `Water level ${w.levelM.toFixed(1)} m (${(w.levelM * 3.28084).toFixed(0)} ft) — ` +
-      `flooded ${ls.floodedAreaAcres.toFixed(1)} acres (${ls.floodedCells} cells), ` +
+      `flooded ${ls.floodedAreaAcres.toFixed(1)} acres on the mapped area (the property itself is ${state.project?.areaAcres ?? '?'} acres), ` +
       `${ls.volumeM3.toFixed(0)} m³ (${Math.round(ls.volumeGal).toLocaleString()} gal), ` +
       `max depth ${ls.maxDepthM.toFixed(2)} m.`;
     return;
@@ -1406,6 +1459,12 @@ function updateTerrainReadout() {
 function armBrush(dir) {
   const w = ensureWater();
   w.brushArm = w.brushArm === dir ? 0 : dir;
+  // Arming the brush from a cold start: the brush needs the elevation
+  // grid, which only loads once a water mode is on. Switching to
+  // Watershed here is what makes the first click do something — with
+  // mode 'off' and no grid, waterMapClick returned silently and the
+  // brush looked dead.
+  if (w.brushArm !== 0 && w.mode === 'off') setWaterMode('watershed');
   const up = $('#btn-brush-up'), down = $('#btn-brush-down');
   if (up) up.className = 'btn small' + (w.brushArm === 1 ? ' gold' : '');
   if (down) down.className = 'btn small' + (w.brushArm === -1 ? ' gold' : '');
@@ -1463,7 +1522,7 @@ function wireWater() {
   };
   $('#btn-brush-up').onclick = () => armBrush(1);
   $('#btn-brush-down').onclick = () => armBrush(-1);
-  $('#water-gpm').onchange = () => { const w = ensureWater(); w.gpm = parseFloat($('#water-gpm').value) || 10; };
+  $('#water-gpm').onchange = () => { const w = ensureWater(); w.gpm = parseFloat($('#water-gpm').value) || 50; };
   $('#water-brush-r').onchange = () => { const w = ensureWater(); w.brushRadius = Math.max(1, parseFloat($('#water-brush-r').value) || 15); };
   $('#water-brush-d').onchange = () => { const w = ensureWater(); w.brushDelta = Math.max(0.05, parseFloat($('#water-brush-d').value) || 0.5); };
   renderSourceList();
@@ -1527,7 +1586,7 @@ function renderBoundaryLabels() {
     const tip = L.tooltip({
       permanent: true,
       direction: lat > centroid.lat ? 'top' : 'bottom',
-      offset: L.point(lon < centroid.lon ? 75 : -75, 0),
+      offset: L.point(lon < centroid.lon ? 75 : -75, lat > centroid.lat ? -50 : 50),
       className: 'boundary-label', interactive: false,
     })
       .setLatLng([lat, lon])
@@ -1608,7 +1667,18 @@ function renderDetailMarkers() {
         `<strong>#${a.rank} — ${esc(a.reason)}</strong><br>` +
         `Score ${a.probability !== null ? a.probability.toFixed(3) : a.score.toFixed(2)} · ${a.pixelCount} m²<br>` +
         `<a href="#" onclick="selectAnomaly(${a.rank}, {scrollToCard:true}); return false;">See details</a>`);
-      marker.on('click', () => selectAnomaly(a.rank));
+      // A click on a marker is a map click too: when the brush is armed
+      // or Watershed is on, it reshapes the ground / adds a source at
+      // that spot instead of opening the popup. (Leaflet markers swallow
+      // map clicks, so without this the brush looks dead on any flag.)
+      marker.on('click', () => {
+        const w = state.water;
+        if (w && (w.brushArm !== 0 || w.mode === 'watershed')) {
+          waterMapClick({ lat: a.lat, lng: a.lon });
+          return;
+        }
+        selectAnomaly(a.rank);
+      });
       state.mapLayers.markers[a.rank] = marker;
     }
   }

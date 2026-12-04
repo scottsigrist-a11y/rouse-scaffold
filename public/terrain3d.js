@@ -483,11 +483,29 @@
         var leader = new THREE.Line(leaderGeo, new THREE.LineBasicMaterial({ color: 0x16233f }));
         disposables.push(leaderGeo, leader.material);
         scene.add(leader);
-        // Badge heights stagger by rank (60/75/90/105 m) and coincident
-        // badges spread sideways (±30 m by rank), so two spots at nearly
-        // the same ground position cannot sit exactly behind one another.
+        // Badge heights stagger by rank (60/75/90/105 m). The sideways
+        // spread is neighbour-aware: a badge is pushed AWAY from any
+        // other spot within 150 m, so two spots at nearly the same
+        // ground position cannot sit exactly behind one another. (The
+        // old rank%3 spread grouped coincident pairs together — #20/#5,
+        // #3/#6 and #10/#7 all shared a value, so they still overlapped.)
         var badgeY = 60 + (a.rank % 4) * 15;
         var spreadM = ((a.rank % 3) - 1) * 60;
+        var near = opts.anomalies.filter(function (b) {
+          if (b === a) return false;
+          var dxM = (b.lon - a.lon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
+          var dyM = (b.lat - a.lat) * 111000;
+          return Math.hypot(dxM, dyM) < 150;
+        });
+        if (near.length) {
+          var meanLon = near.reduce(function (s, b) { return s + b.lon; }, 0) / near.length;
+          var meanLat = near.reduce(function (s, b) { return s + b.lat; }, 0) / near.length;
+          var dxM = (a.lon - meanLon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
+          var dyM = (a.lat - meanLat) * 111000;
+          if (dxM === 0 && dyM === 0) spreadM = (a.rank % 2 === 0) ? 60 : -60;
+          else if (Math.abs(dxM) >= Math.abs(dyM)) spreadM = dxM >= 0 ? 60 : -60;
+          else badgeY += dyM >= 0 ? 30 : -30;
+        }
         var badgeLon = a.lon + spreadM / (111000 * Math.cos((a.lat * Math.PI) / 180));
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },

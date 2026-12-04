@@ -33,8 +33,8 @@ export default async function handler(req, res) {
       res.status(404).json({
         error:
           'That address did not resolve. Check the spelling, add the county or a nearby ' +
-          'place name (for example "near Terlingua, Brewster County, TX"), or use the ' +
-          'map to drop a pin instead.',
+          'place name (for example "Denver, CO"), or pan the map to the property and ' +
+          'use the "Use map centre" button instead.',
       });
       return;
     }
