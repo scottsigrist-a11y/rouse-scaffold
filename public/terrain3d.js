@@ -491,6 +491,7 @@
         // #3/#6 and #10/#7 all shared a value, so they still overlapped.)
         var badgeY = 60 + (a.rank % 4) * 15;
         var spreadM = ((a.rank % 3) - 1) * 60;
+        var badgeLat = a.lat;
         var near = opts.anomalies.filter(function (b) {
           if (b === a) return false;
           var dxM = (b.lon - a.lon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
@@ -502,14 +503,18 @@
           var meanLat = near.reduce(function (s, b) { return s + b.lat; }, 0) / near.length;
           var dxM = (a.lon - meanLon) * 111000 * Math.cos((a.lat * Math.PI) / 180);
           var dyM = (a.lat - meanLat) * 111000;
-          if (dxM === 0 && dyM === 0) spreadM = (a.rank % 2 === 0) ? 60 : -60;
-          else if (Math.abs(dxM) >= Math.abs(dyM)) spreadM = dxM >= 0 ? 60 : -60;
-          else badgeY += dyM >= 0 ? 30 : -30;
+          // 75 m each way = 150 m apart, just wider than the badge
+          // circle (~131 m), so coincident badges clear each other.
+          // A north-south pair spreads in latitude instead of height,
+          // so neither badge ends up buried in the terrain.
+          if (dxM === 0 && dyM === 0) spreadM = (a.rank % 2 === 0) ? 75 : -75;
+          else if (Math.abs(dxM) >= Math.abs(dyM)) spreadM = dxM >= 0 ? 75 : -75;
+          else badgeLat = a.lat + (dyM >= 0 ? 75 : -75) / 111000;
         }
         var badgeLon = a.lon + spreadM / (111000 * Math.cos((a.lat * Math.PI) / 180));
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },
-          { lon: badgeLon, lat: a.lat, yOff: badgeY },
+          { lon: badgeLon, lat: badgeLat, yOff: badgeY },
         ]);
         var c = document.createElement('canvas');
         c.width = 96;
@@ -530,7 +535,7 @@
         var tex = new THREE.CanvasTexture(c);
         var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
         disposables.push(tex, sprite.material);
-        overlayPoint(sprite, badgeLon, a.lat, badgeY);
+        overlayPoint(sprite, badgeLon, badgeLat, badgeY);
         sprite.scale.set(150, 150, 1);
         sprite.userData.rank = a.rank;
         scene.add(sprite);
@@ -550,8 +555,22 @@
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      // A numbered badge wins the click (selects that anomaly). Otherwise
+      // a click on the ground itself goes to the water layer — placing a
+      // source in Watershed mode, reshaping it with the brush — so the
+      // 3D view works the way the flat map does.
       var hits = raycaster.intersectObjects(sprites, false).filter(function (h) { return h.object.visible; });
-      if (hits.length && opts.onSelectAnomaly) opts.onSelectAnomaly(hits[0].object.userData.rank);
+      if (hits.length) {
+        if (opts.onSelectAnomaly) opts.onSelectAnomaly(hits[0].object.userData.rank);
+        return;
+      }
+      if (opts.onTerrainClick) {
+        var ground = raycaster.intersectObject(mesh, false);
+        if (ground.length) {
+          var pt = ground[0].point;
+          opts.onTerrainClick(gridLatC - pt.z / gky, gridLonC + pt.x / gkx);
+        }
+      }
     }
     renderer.domElement.addEventListener('pointerdown', function (e) {
       downAt = { x: e.clientX, y: e.clientY };
@@ -583,7 +602,7 @@
     }
     animate();
 
-    setStatus(opts, 'Drag to spin · scroll to zoom · right-drag to pan · click a numbered marker to see that anomaly.');
+    setStatus(opts, 'Drag to spin · scroll to zoom · right-drag to pan · click a marker to see it · click the ground to place water or reshape it.');
     return {
       element: container,
       setExaggeration: function (x) {

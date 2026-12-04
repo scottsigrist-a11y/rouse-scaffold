@@ -1103,7 +1103,7 @@ function wireTerrain3D() {
     btn.disabled = true;
     btn.textContent = '3D terrain loaded';
     $('#terrain3d-status').textContent =
-      'Drag to spin · scroll to zoom · right-drag to pan · click a numbered marker to see that anomaly.';
+      'Drag to spin · scroll to zoom · right-drag to pan · click a marker to see it · click the ground to place water or reshape it.';
     state.terrainHandle.resize();
     return;
   }
@@ -1139,6 +1139,7 @@ async function loadTerrain3D() {
       exaggeration: parseInt($('#exag-range').value, 10),
       statusEl: status,
       onSelectAnomaly: (rank) => selectAnomaly(rank),
+      onTerrainClick: (lat, lon) => waterMapClick({ lat, lng: lon }),
     });
     btn.textContent = '3D terrain loaded';
   } catch (err) {
@@ -1233,6 +1234,16 @@ function setWaterMode(mode) {
   const runBtn = $('#btn-water-run');
   if (runBtn) runBtn.textContent = 'Run';
   w.mode = mode;
+  // Switching modes disarms the brush — otherwise the next map click
+  // does another brush stroke when the user meant to add a source.
+  if (w.brushArm !== 0) {
+    w.brushArm = 0;
+    const up = $('#btn-brush-up'), down = $('#btn-brush-down');
+    if (up) up.className = 'btn small';
+    if (down) down.className = 'btn small';
+    const bs = $('#water-brush-status');
+    if (bs) bs.textContent = '';
+  }
   const setBtn = (el, on) => { if (el) el.className = 'btn small' + (on ? ' gold' : ''); };
   setBtn($('#btn-water-off'), mode === 'off');
   setBtn($('#btn-water-shed'), mode === 'watershed');
