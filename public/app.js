@@ -12,6 +12,7 @@ const state = {
   run: null,          // run whose results are on screen
   pollTimer: null,
   map: null,
+  terrainHandle: null, // live 3D terrain view, if loaded
   mapLayers: {},
   drawMode: false,
   drawStart: null,
@@ -156,6 +157,7 @@ function destroyMap() {
 async function showList() {
   stopPolling();
   destroyMap();
+  destroyTerrain();
   const view = $('#view');
   view.innerHTML = '<div class="loading">Loading projects…</div>';
   try {
@@ -255,6 +257,7 @@ function defaultVersionLabel() {
 function showFaq() {
   stopPolling();
   destroyMap();
+  destroyTerrain();
   const view = $('#view');
   view.innerHTML = `
     <h2>Field guide — what the finds mean</h2>
@@ -275,6 +278,7 @@ function showFaq() {
 function showNew() {
   stopPolling();
   destroyMap();
+  destroyTerrain();
   state.pickedPolygon = null;
   state.validated = null;
   $('#view').innerHTML = `
@@ -653,6 +657,24 @@ function renderProject() {
     </div>
 
     <div class="card">
+      <h3>3D terrain</h3>
+      <p class="hint">A rotatable 3D view of the land, built from elevation data
+      with the satellite photo draped over it. The gold outline is the property
+      boundary; numbered markers are the prioritised anomalies from the latest
+      completed run. It shows the shape of the land — hills, valleys, the river
+      break — not the metre-sized bumps themselves.</p>
+      <div class="toolbar">
+        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
+        <label for="exag-range" style="margin:0">Height exaggeration</label>
+        <input type="range" id="exag-range" min="1" max="10" step="1" value="4" style="width:140px">
+        <span id="exag-val">4×</span>
+        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
+      </div>
+      <div id="terrain3d-status" class="map-note hint"></div>
+      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
+    </div>
+
+    <div class="card">
       <h3>Run history</h3>
       <div id="history-out"></div>
     </div>`;
@@ -660,6 +682,7 @@ function renderProject() {
   renderResults();
   renderHistory();
   initDetailMap();
+  wireTerrain3D();
   $('#version-select').onchange = renderVersionNote;
   $('#btn-new-version').onclick = createNewVersion;
   $('#btn-run').onclick = previewRun;
@@ -889,6 +912,89 @@ window.viewRun = async function (runId) {
   renderProgress();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
+
+// --- 3D terrain -----------------------------------------------------------
+function bboxOfPolygon(polygon) {
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const ring of polygon.coordinates) {
+    for (const [lon, lat] of ring) {
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+    }
+  }
+  return { minLat, maxLat, minLon, maxLon };
+}
+
+// Wire the 3D card. If a terrain view is already live (the project view
+// re-renders when a run finishes), re-attach its container instead of
+// asking for another load.
+function wireTerrain3D() {
+  const btn = $('#btn-load-3d');
+  const range = $('#exag-range');
+  const val = $('#exag-val');
+  range.oninput = () => {
+    val.textContent = `${range.value}×`;
+    state.terrainHandle?.setExaggeration(parseInt(range.value, 10));
+  };
+  $('#btn-reset-3d').onclick = () => state.terrainHandle?.resetView();
+  if (state.terrainHandle) {
+    const slot = $('#terrain3d');
+    slot.replaceWith(state.terrainHandle.element);
+    state.terrainHandle.element.style.display = 'block';
+    btn.disabled = true;
+    btn.textContent = '3D terrain loaded';
+    $('#terrain3d-status').textContent =
+      'Drag to spin · scroll to zoom · right-drag to pan · click a numbered marker to see that anomaly.';
+    state.terrainHandle.resize();
+    return;
+  }
+  btn.onclick = loadTerrain3D;
+}
+
+async function loadTerrain3D() {
+  const btn = $('#btn-load-3d');
+  const status = $('#terrain3d-status');
+  const container = $('#terrain3d');
+  if (!window.RouseTerrain3D) {
+    status.textContent = '3D terrain is unavailable — the 3D library failed to load. Check your connection and reload the page.';
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = 'Loading…';
+  container.style.display = 'block';
+  const p = state.project;
+  const bbox = bboxOfPolygon(p.polygon);
+  const latC = (bbox.minLat + bbox.maxLat) / 2;
+  const lonC = (bbox.minLon + bbox.maxLon) / 2;
+  const spanM = Math.max(
+    (bbox.maxLon - bbox.minLon) * 111000 * Math.cos((latC * Math.PI) / 180),
+    (bbox.maxLat - bbox.minLat) * 111000
+  );
+  try {
+    state.terrainHandle = await window.RouseTerrain3D.load(container, {
+      bbox,
+      boundary: p.polygon,
+      anomalies: state.run?.results?.anomalies || null,
+      imageUrl: `/api/image?lat=${latC}&lon=${lonC}&width=${Math.ceil(spanM * 1.6)}&size=1024`,
+      exaggeration: parseInt($('#exag-range').value, 10),
+      statusEl: status,
+      onSelectAnomaly: (rank) => selectAnomaly(rank),
+    });
+    btn.textContent = '3D terrain loaded';
+  } catch (err) {
+    state.terrainHandle = null;
+    btn.disabled = false;
+    btn.textContent = 'Load 3D terrain';
+    status.textContent = `Could not load the 3D terrain: ${err.message}`;
+  }
+}
+
+function destroyTerrain() {
+  state.terrainHandle?.dispose();
+  state.terrainHandle = null;
+}
 
 function initDetailMap() {
   const p = state.project;

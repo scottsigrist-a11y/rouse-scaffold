@@ -1,0 +1,406 @@
+// Rouse 3D terrain — a rotatable 3D view of a project, built in the browser.
+//   Elevation: free Terrarium tiles (Mapzen, S3, no key, CORS open) at
+//   zoom 15 (~16 m per pixel here). The mesh shows the shape of the land
+//   — hills, valleys, the river break — not the ~1 m flags themselves;
+//   the flags are numbered markers standing on the terrain.
+//   Imagery: the Esri satellite photo, draped over the mesh via the
+//   app's own /api/image proxy (same origin, so no CORS trouble).
+//   No backend changes, no keys, works for any project, run or not.
+//   The poller's own 1 m DEMs could replace Terrarium later for surveyed
+//   tiles, for finer detail.
+//
+// Usage: RouseTerrain3D.load(containerEl, opts) -> Promise<handle>.
+//   opts: { bbox {minLat,maxLat,minLon,maxLon}, boundary (GeoJSON Polygon),
+//           anomalies [{rank,lat,lon}], imageUrl, exaggeration (default 4),
+//           statusEl, onSelectAnomaly(rank) }
+//   handle: { element, setExaggeration(x), resetView(), resize(), dispose() }
+
+(function () {
+  'use strict';
+
+  var ZOOM = 15;
+  var MAX_TILES = 25;       // if the bbox needs more, drop a zoom level
+  var MAX_SAMPLES = 240;    // longest side of the mesh grid, in samples
+  var METERS_PER_DEG_LAT = 111000;
+
+  function lonLatToTile(lon, lat, z) {
+    var n = Math.pow(2, z);
+    var x = Math.floor(((lon + 180) / 360) * n);
+    var latR = (lat * Math.PI) / 180;
+    var y = Math.floor(
+      ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n
+    );
+    return { x: x, y: y };
+  }
+
+  function tileBounds(tx, ty, z) {
+    var n = Math.pow(2, z);
+    var minLon = (tx / n) * 360 - 180;
+    var maxLon = ((tx + 1) / n) * 360 - 180;
+    var latFromY = function (y) {
+      var t = Math.PI * (1 - (2 * y) / n);
+      return (180 / Math.PI) * Math.atan(Math.sinh(t));
+    };
+    return { minLon: minLon, maxLon: maxLon, maxLat: latFromY(ty), minLat: latFromY(ty + 1) };
+  }
+
+  // Decode one Terrarium tile into a 256x256 Float32Array of elevations
+  // (metres). Terrarium encodes elevation as (R*256 + G + B/256) - 32768.
+  function decodeTile(img) {
+    var canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    var ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    var data = ctx.getImageData(0, 0, 256, 256).data;
+    var out = new Float32Array(256 * 256);
+    for (var i = 0; i < 256 * 256; i++) {
+      var r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+      out[i] = r * 256 + g + b / 256 - 32768;
+    }
+    return out;
+  }
+
+  function loadImage(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('could not load ' + url)); };
+      img.src = url;
+    });
+  }
+
+  // Fetch the Terrarium tiles covering a lon/lat bbox and stitch them
+  // into one elevation grid. Returns { grid, width, height, bounds }.
+  // A tile that fails to load is filled with the grid mean afterwards.
+  async function fetchGrid(bbox) {
+    var zoom = ZOOM;
+    var tl = lonLatToTile(bbox.minLon, bbox.maxLat, zoom);
+    var br = lonLatToTile(bbox.maxLon, bbox.minLat, zoom);
+    var tilesX = br.x - tl.x + 1;
+    var tilesY = br.y - tl.y + 1;
+    if (tilesX * tilesY > MAX_TILES) {
+      zoom = ZOOM - 1;
+      tl = lonLatToTile(bbox.minLon, bbox.maxLat, zoom);
+      br = lonLatToTile(bbox.maxLon, bbox.minLat, zoom);
+      tilesX = br.x - tl.x + 1;
+      tilesY = br.y - tl.y + 1;
+    }
+    var width = tilesX * 256;
+    var height = tilesY * 256;
+    var grid = new Float32Array(width * height);
+    var filled = new Uint8Array(width * height);
+    var minLon = tileBounds(tl.x, tl.y, zoom).minLon;
+    var maxLon = tileBounds(br.x, br.y, zoom).maxLon;
+    var maxLat = tileBounds(tl.x, tl.y, zoom).maxLat;
+    var minLat = tileBounds(br.x, br.y, zoom).minLat;
+    var jobs = [];
+    for (var ty = tl.y; ty <= br.y; ty++) {
+      for (var tx = tl.x; tx <= br.x; tx++) {
+        (function (tx, ty) {
+          var url = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' +
+            zoom + '/' + tx + '/' + ty + '.png';
+          jobs.push(
+            loadImage(url)
+              .then(function (img) {
+                var tile = decodeTile(img);
+                var ox = (tx - tl.x) * 256;
+                var oy = (ty - tl.y) * 256;
+                for (var y = 0; y < 256; y++) {
+                  for (var x = 0; x < 256; x++) {
+                    var gi = (oy + y) * width + (ox + x);
+                    grid[gi] = tile[y * 256 + x];
+                    filled[gi] = 1;
+                  }
+                }
+              })
+              .catch(function () { /* filled with the mean below */ })
+          );
+        })(tx, ty);
+      }
+    }
+    await Promise.all(jobs);
+    var sum = 0, count = 0, min = Infinity, max = -Infinity;
+    for (var i = 0; i < grid.length; i++) {
+      if (filled[i]) {
+        sum += grid[i];
+        count++;
+        if (grid[i] < min) min = grid[i];
+        if (grid[i] > max) max = grid[i];
+      }
+    }
+    if (!count) throw new Error('elevation data could not be loaded');
+    var mean = sum / count;
+    for (var j = 0; j < grid.length; j++) {
+      if (!filled[j]) grid[j] = mean;
+    }
+    return {
+      grid: grid, width: width, height: height,
+      bounds: { minLon: minLon, maxLon: maxLon, minLat: minLat, maxLat: maxLat },
+      min: min, max: max, mean: mean,
+    };
+  }
+
+  // Box-average downsample so the longest side has at most MAX_SAMPLES.
+  function downsample(g) {
+    var step = Math.max(1, Math.ceil(Math.max(g.width, g.height) / MAX_SAMPLES));
+    if (step === 1) return g;
+    var w = Math.ceil(g.width / step);
+    var h = Math.ceil(g.height / step);
+    var out = new Float32Array(w * h);
+    var min = Infinity, max = -Infinity;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var sum = 0, n = 0;
+        for (var dy = 0; dy < step; dy++) {
+          for (var dx = 0; dx < step; dx++) {
+            var sx = x * step + dx, sy = y * step + dy;
+            if (sx < g.width && sy < g.height) {
+              sum += g.grid[sy * g.width + sx];
+              n++;
+            }
+          }
+        }
+        var v = n ? sum / n : g.mean;
+        out[y * w + x] = v;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    return { grid: out, width: w, height: h, bounds: g.bounds, min: min, max: max, mean: g.mean };
+  }
+
+  // Bilinear elevation sample at a lon/lat point.
+  function sampleElev(g, lon, lat) {
+    var b = g.bounds;
+    var fx = ((lon - b.minLon) / (b.maxLon - b.minLon)) * (g.width - 1);
+    var fy = ((b.maxLat - lat) / (b.maxLat - b.minLat)) * (g.height - 1);
+    var x0 = Math.max(0, Math.min(g.width - 1, Math.floor(fx)));
+    var y0 = Math.max(0, Math.min(g.height - 1, Math.floor(fy)));
+    var x1 = Math.min(g.width - 1, x0 + 1);
+    var y1 = Math.min(g.height - 1, y0 + 1);
+    var tx = fx - x0, ty = fy - y0;
+    var a = g.grid[y0 * g.width + x0], b1 = g.grid[y0 * g.width + x1];
+    var c = g.grid[y1 * g.width + x0], d = g.grid[y1 * g.width + x1];
+    return a * (1 - tx) * (1 - ty) + b1 * tx * (1 - ty) + c * (1 - tx) * ty + d * tx * ty;
+  }
+
+  function setStatus(opts, msg) {
+    if (opts.statusEl) opts.statusEl.textContent = msg;
+  }
+
+  async function load(container, opts) {
+    if (!window.THREE || !window.THREE.OrbitControls) {
+      throw new Error('the 3D library failed to load — check your connection and try again');
+    }
+    var THREE = window.THREE;
+    var ex = opts.exaggeration || 4;
+
+    // Expand the project bbox for context, with a minimum span so small
+    // projects still show the surrounding land.
+    var b = opts.bbox;
+    var latC = (b.minLat + b.maxLat) / 2;
+    var lonC = (b.minLon + b.maxLon) / 2;
+    var kx = METERS_PER_DEG_LAT * Math.cos((latC * Math.PI) / 180);
+    var ky = METERS_PER_DEG_LAT;
+    var spanLatM = Math.max((b.maxLat - b.minLat) * ky, 2500);
+    var spanLonM = Math.max((b.maxLon - b.minLon) * kx, 2500);
+    var padLat = (spanLatM * 0.3) / ky;
+    var padLon = (spanLonM * 0.3) / kx;
+    var eb = {
+      minLat: b.minLat - padLat, maxLat: b.maxLat + padLat,
+      minLon: b.minLon - padLon, maxLon: b.maxLon + padLon,
+    };
+    var gridLatC = (eb.minLat + eb.maxLat) / 2;
+    var gridLonC = (eb.minLon + eb.maxLon) / 2;
+    var gkx = METERS_PER_DEG_LAT * Math.cos((gridLatC * Math.PI) / 180);
+    var gky = METERS_PER_DEG_LAT;
+    var widthM = (eb.maxLon - eb.minLon) * gkx;
+    var heightM = (eb.maxLat - eb.minLat) * gky;
+    var spanM = Math.max(widthM, heightM);
+
+    setStatus(opts, 'Loading elevation data…');
+    var g = downsample(await fetchGrid(eb));
+
+    // Scene, camera, lights.
+    var renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor(0xfdf6e3, 1);
+    container.appendChild(renderer.domElement);
+    var scene = new THREE.Scene();
+    var camera = new THREE.PerspectiveCamera(55, 1, 1, spanM * 20);
+    var midY = (g.mean - g.min) * ex * 0.5;
+    var homePos = new THREE.Vector3(spanM * 0.4, spanM * 0.55, spanM * 0.8);
+    var homeTarget = new THREE.Vector3(0, midY, 0);
+    camera.position.copy(homePos);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a5a, 0.85));
+    var sun = new THREE.DirectionalLight(0xfff2d0, 0.9);
+    sun.position.set(spanM, spanM * 1.2, spanM * 0.6);
+    scene.add(sun);
+    var controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.copy(homeTarget);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = spanM * 0.12;
+    controls.maxDistance = spanM * 4;
+    controls.maxPolarAngle = Math.PI * 0.49;
+    controls.update();
+
+    // Terrain mesh: a plane displaced by elevation. After rotateX(-90),
+    // north is -z and up is +y, so x = (lon-lonC)*kx, z = -(lat-latC)*ky.
+    var geo = new THREE.PlaneGeometry(widthM, heightM, g.width - 1, g.height - 1);
+    geo.rotateX(-Math.PI / 2);
+    var pos = geo.attributes.position;
+    var baseElev = new Float32Array(pos.count);
+    function lonLatOfVertex(i) {
+      var x = pos.getX(i), z = pos.getZ(i);
+      return { lon: gridLonC + x / gkx, lat: gridLatC - z / gky };
+    }
+    for (var i = 0; i < pos.count; i++) {
+      var ll = lonLatOfVertex(i);
+      baseElev[i] = sampleElev(g, ll.lon, ll.lat);
+    }
+    function applyExaggeration() {
+      for (var j = 0; j < pos.count; j++) {
+        pos.setY(j, (baseElev[j] - g.min) * ex);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+    }
+    applyExaggeration();
+    var material = new THREE.MeshStandardMaterial({ color: 0x9a8a68, roughness: 1, metalness: 0 });
+    var mesh = new THREE.Mesh(geo, material);
+    scene.add(mesh);
+
+    // Satellite drape, when it loads. Without it the mesh keeps its
+    // plain earth colour — still usable.
+    if (opts.imageUrl) {
+      new THREE.TextureLoader().load(opts.imageUrl, function (tex) {
+        material.map = tex;
+        material.color.set(0xffffff);
+        material.needsUpdate = true;
+      });
+    }
+
+    // Property boundary, drawn on the terrain in gold.
+    if (opts.boundary && opts.boundary.coordinates && opts.boundary.coordinates[0]) {
+      var ring = opts.boundary.coordinates[0];
+      var pts = ring.map(function (p) {
+        var lon = p[0], lat = p[1];
+        return new THREE.Vector3(
+          (lon - gridLonC) * gkx,
+          (sampleElev(g, lon, lat) - g.min) * ex + 3,
+          -(lat - gridLatC) * gky
+        );
+      });
+      var lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      scene.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xc0a062 })));
+    }
+
+    // Numbered flag markers, matching the 2D map. Click one to see it.
+    var sprites = [];
+    if (opts.anomalies && opts.anomalies.length) {
+      opts.anomalies.forEach(function (a) {
+        var c = document.createElement('canvas');
+        c.width = 96;
+        c.height = 96;
+        var ctx = c.getContext('2d');
+        ctx.beginPath();
+        ctx.arc(48, 48, 42, 0, Math.PI * 2);
+        ctx.fillStyle = '#c0a062';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#16233f';
+        ctx.stroke();
+        ctx.fillStyle = '#16233f';
+        ctx.font = 'bold 44px Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(a.rank), 48, 50);
+        var tex = new THREE.CanvasTexture(c);
+        var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
+        sprite.position.set(
+          (a.lon - gridLonC) * gkx,
+          (sampleElev(g, a.lon, a.lat) - g.min) * ex + 45,
+          -(a.lat - gridLatC) * gky
+        );
+        sprite.scale.set(90, 90, 1);
+        sprite.userData.rank = a.rank;
+        scene.add(sprite);
+        sprites.push(sprite);
+      });
+    }
+
+    // Click (not drag) on a marker selects that anomaly.
+    var raycaster = new THREE.Raycaster();
+    var pointer = new THREE.Vector2();
+    var downAt = null;
+    function pick(clientX, clientY) {
+      var rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      var hits = raycaster.intersectObjects(sprites, false);
+      if (hits.length && opts.onSelectAnomaly) opts.onSelectAnomaly(hits[0].object.userData.rank);
+    }
+    renderer.domElement.addEventListener('pointerdown', function (e) {
+      downAt = { x: e.clientX, y: e.clientY };
+    });
+    renderer.domElement.addEventListener('pointerup', function (e) {
+      if (!downAt) return;
+      var moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
+      downAt = null;
+      if (moved < 6) pick(e.clientX, e.clientY);
+    });
+
+    // Resize + render loop.
+    function resize() {
+      var w = container.clientWidth, h = container.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    var resizeObs = new ResizeObserver(resize);
+    resizeObs.observe(container);
+    resize();
+    var raf = 0, disposed = false;
+    function animate() {
+      if (disposed) return;
+      raf = requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    setStatus(opts, 'Drag to spin · scroll to zoom · right-drag to pan · click a numbered marker to see that anomaly.');
+    return {
+      element: container,
+      setExaggeration: function (x) {
+        ex = x;
+        applyExaggeration();
+      },
+      resetView: function () {
+        camera.position.copy(homePos);
+        controls.target.copy(homeTarget);
+        controls.update();
+      },
+      resize: resize,
+      dispose: function () {
+        disposed = true;
+        cancelAnimationFrame(raf);
+        resizeObs.disconnect();
+        controls.dispose();
+        geo.dispose();
+        material.dispose();
+        renderer.dispose();
+        if (renderer.domElement.parentNode === container) {
+          container.removeChild(renderer.domElement);
+        }
+      },
+    };
+  }
+
+  window.RouseTerrain3D = { load: load };
+})();
