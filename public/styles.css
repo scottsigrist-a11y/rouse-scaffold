@@ -85,6 +85,20 @@ main.wide { max-width: none; }
 .map.small { height: 320px; }
 .map-note { margin-top: .4em; }
 
+/* Property map stage: a SQUARE viewing area that holds the flat map and
+   the 3D terrain as two layers. One is the main view (fills the stage),
+   the other is a thumbnail in the top-right corner; the view toggle swaps
+   them. The stage is square (1:1) and capped so the page stays usable. */
+.map-stage { position: relative; width: 100%; max-width: 900px; margin: 0 auto; aspect-ratio: 1 / 1; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #dfe4ea; }
+.map-stage .map { border: none; border-radius: 0; height: auto; }
+.map-stage.view-flat #detail-map { position: absolute; inset: 0; }
+.map-stage.view-flat #terrain3d { position: absolute; top: 8px; right: 8px; width: 240px; height: 160px; border: 2px solid #fff; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.35); z-index: 500; }
+.map-stage.view-3d #terrain3d { position: absolute; inset: 0; }
+.map-stage.view-3d #detail-map { position: absolute; top: 8px; right: 8px; width: 240px; height: 160px; border: 2px solid #fff; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.35); z-index: 500; }
+/* A thumbnail that has not loaded yet shows nothing — the layer stays
+   hidden until its content exists, so the main view is never covered. */
+.map-stage #terrain3d[style*="display: none"] { display: none !important; }
+
 .progress { height: 14px; background: #e8e4da; border-radius: 7px; overflow: hidden; margin: .6em 0; }
 .progress > div { height: 100%; background: var(--gold); width: 0%; transition: width .4s; }
 

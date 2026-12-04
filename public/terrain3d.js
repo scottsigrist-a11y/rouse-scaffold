@@ -414,6 +414,17 @@
     var material = new THREE.MeshStandardMaterial({ color: 0x9a8a68, roughness: 1, metalness: 0 });
     var mesh = new THREE.Mesh(geo, material);
     scene.add(mesh);
+    // Vertex colours for the raised-ground highlight: white by default,
+    // so the satellite drape shows unchanged. setRaisedHighlight tints
+    // vertices orange where the brush or a wall raised the ground and
+    // purple where it cut it — the satellite texture multiplies with
+    // these, so reshaped ground stands out in 3D. (The water mesh clones
+    // this geometry but its material does not use vertex colours, so the
+    // attribute is ignored there.)
+    var vertColors = new Float32Array(pos.count * 3);
+    for (var ci = 0; ci < pos.count; ci++) { vertColors[ci * 3] = 1; vertColors[ci * 3 + 1] = 1; vertColors[ci * 3 + 2] = 1; }
+    geo.setAttribute('color', new THREE.BufferAttribute(vertColors, 3));
+    material.vertexColors = true;
 
     // Water surface: a translucent blue sheet that follows the terrain
     // wherever the water model says there is depth, and hides below the
@@ -479,6 +490,37 @@
         baseElev[i] = sampleElev(g, ll.lon, ll.lat);
       }
       applyExaggeration();
+    }
+    // Tint the terrain where the brush or a wall reshaped the ground:
+    // orange where it was raised, purple where it was cut, white
+    // elsewhere. `raised` is the grid's raised array (metres per cell,
+    // same layout as elev); a null/empty array clears the tint. The
+    // tint is sampled at each vertex's lon/lat, the same way water
+    // depths are, so it lines up with the reshaped ground.
+    function setRaisedHighlight(raised) {
+      var attr = geo.attributes.color;
+      if (!attr) return;
+      for (var i = 0; i < pos.count; i++) {
+        var ll = lonLatOfVertex(i);
+        var r = 0;
+        if (raised) {
+          // Bilinear sample of the raised array at this vertex.
+          var fx = ((ll.lon - gb.minLon) / (gb.maxLon - gb.minLon)) * g.width - 0.5;
+          var fy = ((gb.maxLat - ll.lat) / (gb.maxLat - gb.minLat)) * g.height - 0.5;
+          var x0 = Math.floor(fx), y0 = Math.floor(fy);
+          var tx = fx - x0, ty = fy - y0;
+          var ix0 = Math.max(0, Math.min(g.width - 1, x0)), ix1 = Math.max(0, Math.min(g.width - 1, x0 + 1));
+          var iy0 = Math.max(0, Math.min(g.height - 1, y0)), iy1 = Math.max(0, Math.min(g.height - 1, y0 + 1));
+          var a = raised[iy0 * g.width + ix0], b = raised[iy0 * g.width + ix1];
+          var c = raised[iy1 * g.width + ix0], e = raised[iy1 * g.width + ix1];
+          r = (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + e * tx) * ty;
+        }
+        var o = i * 3;
+        if (r > 0.05) { attr.array[o] = 1; attr.array[o + 1] = 0.55; attr.array[o + 2] = 0.12; }
+        else if (r < -0.05) { attr.array[o] = 0.58; attr.array[o + 1] = 0.2; attr.array[o + 2] = 0.92; }
+        else { attr.array[o] = 1; attr.array[o + 1] = 1; attr.array[o + 2] = 1; }
+      }
+      attr.needsUpdate = true;
     }
 
     // Satellite drape, when it loads. Without it the mesh keeps its
@@ -726,6 +768,7 @@
       setWaterDepths: setWaterDepths,
       getWaterDebug: function () { return { wetVerts: waterWetCount, maxDepthM: waterMaxDepth }; },
       refreshElevations: refreshElevations,
+      setRaisedHighlight: setRaisedHighlight,
       setVisibleSpots: function (ranks) {
         var list = ranks || null; // null = show all
         Object.keys(markerObjs).forEach(function (rank) {

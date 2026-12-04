@@ -677,7 +677,7 @@ function renderProject() {
       <div id="water-watershed" style="display:none">
         <div class="toolbar">
           <label for="water-gpm" style="margin:0">Flow per source (GPM)</label>
-          <input type="number" id="water-gpm" value="50" min="0" step="1" style="width:80px">
+          <input type="number" id="water-gpm" value="50000" min="0" step="1" style="width:80px">
           <label style="margin:0">Time scale</label>
           <button class="btn small" data-ts="2">2×</button>
           <button class="btn small" data-ts="5">5×</button>
@@ -693,7 +693,9 @@ function renderProject() {
           <input type="number" id="water-evap" value="0" min="0" step="0.5" style="width:70px">
         </div>
         <p class="hint">Click the property map (right) to add a water source at that spot.
-        1× means one simulated minute per real second.</p>
+        1× means one simulated minute per real second. Each source has its
+        own multiplier slider below (1×–50×) — the flow is the Flow per
+        source times the multiplier.</p>
         <div id="water-sources"></div>
       </div>
       <div id="water-level-panel" style="display:none">
@@ -709,22 +711,41 @@ function renderProject() {
         <label style="margin:0">Brush</label>
         <label for="water-brush-r" style="margin:0">Radius (m)</label>
         <input type="number" id="water-brush-r" value="15" min="1" step="1" style="width:70px">
-        <label for="water-brush-d" style="margin:0">Raise / lower (m)</label>
-        <input type="number" id="water-brush-d" value="0.5" min="0.05" step="0.05" style="width:70px">
+        <label style="margin:0">Raise / lower</label>
+        <button class="btn small" data-brush-d="1">1 m</button>
+        <button class="btn small" data-brush-d="5">5 m</button>
+        <button class="btn small" data-brush-d="10">10 m</button>
         <button class="btn small" id="btn-brush-up">Raise ground</button>
         <button class="btn small" id="btn-brush-down">Lower ground</button>
+        <button class="btn small" id="btn-wall">Wall</button>
         <span id="water-brush-status" class="hint"></span>
       </div>
       <p class="hint">Click the map with the brush armed to reshape the ground there.
-      After any brush stroke the watershed simulation restarts — it is built
-      on the ground as it was when it started.</p>
+      Raised ground is highlighted orange on the map and in 3D; lowered
+      ground is purple. <strong>Wall:</strong> click once to set the start,
+      click again for the end, and a raised wall is built between them.
+      After any brush stroke or wall the watershed simulation restarts —
+      it is built on the ground as it was when it started.</p>
+      <div id="water-walls"></div>
       <div id="water-stats" class="hint"></div>
       <div id="water-terrain" class="hint"></div>
     </div>
 
     <div class="card">
       <h3>Property map</h3>
-      <div id="detail-map" class="map" style="height:560px"></div>
+      <div class="toolbar">
+        <button class="btn small" id="btn-view-toggle">Show 3D</button>
+        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
+        <label for="exag-range" style="margin:0">Height exaggeration</label>
+        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
+        <span id="exag-val">6×</span>
+        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
+      </div>
+      <div id="map-stage" class="map-stage view-flat">
+        <div id="detail-map" class="map"></div>
+        <div id="terrain3d" class="map" style="display:none"></div>
+      </div>
+      <div id="terrain3d-status" class="map-note hint"></div>
       <p class="map-note hint">The property outline is a thin navy line, drawn in a layer
       above the map so no tile or label can clip or cover it. The corner labels
       give GPS coordinates and ground elevation; the labels along each side give
@@ -733,6 +754,9 @@ function renderProject() {
       it marks. Click a badge to see it, or a flag in the list below to jump back
       here. Switch to <strong>Topo map</strong> (top right) to see named features
       — cemeteries, churches, schools, old roads — that can explain a flag.
+      The 3D view is a rotatable model of the land with the satellite photo
+      draped over it; drag to spin, scroll to zoom, right-drag to pan, click
+      a marker to see it, click the ground to place water or reshape it.
       Locations are private — they never appear in shared links.</p>
       <div id="spot-selector" class="toolbar"></div>
     </div>
@@ -742,27 +766,6 @@ function renderProject() {
     <div class="card">
       <h3>Property statistics</h3>
       <div id="stats-out"></div>
-    </div>
-
-    <div class="card">
-      <h3>3D terrain</h3>
-      <p class="hint">A rotatable 3D view of the land, built from elevation data
-      with the satellite photo draped over it. The thin navy line is the property
-      boundary, with corner GPS and elevation labels and a length on each side;
-      numbered badges sit above their points on a thin leader line down to the
-      exact spot. Spots shown follow the selection on the property map above.
-      It shows the shape of the land — hills, valleys, the river
-      break — not the metre-sized bumps themselves.
-      <a href="#" onclick="scrollToMap(); return false;">↑ Back to property map</a></p>
-      <div class="toolbar">
-        <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
-        <label for="exag-range" style="margin:0">Height exaggeration</label>
-        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
-        <span id="exag-val">6×</span>
-        <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
-      </div>
-      <div id="terrain3d-status" class="map-note hint"></div>
-      <div id="terrain3d" class="map" style="height:480px; display:none"></div>
     </div>
 
     <div class="card">
@@ -1178,11 +1181,14 @@ function ensureWater() {
   if (!state.water) {
     state.water = {
       mode: 'off', grid: null, originalElev: null, sim: null,
-      running: false, timer: null, gpm: 10, timeScale: 5,
+      running: false, timer: null, gpm: 50000, timeScale: 5,
       levelM: null, levelTouched: false,
-      brushRadius: 15, brushDelta: 0.5, brushArm: 0, // 0 off, +1 raise, -1 lower
-      sources: [], // {lat, lon, gpm}
+      brushRadius: 15, brushDelta: 1, brushArm: 0, // 0 off, +1 raise, -1 lower
+      wallArm: false, wallStart: null, // wall tool: first click sets wallStart
+      sources: [], // {lat, lon, baseGpm, mult, gpm, simId}
+      walls: [], // {lat1, lon1, lat2, lon2, lengthM, areaM2, effWidthM, heightM}
       overlay: null, overlayCanvas: null, sourceMarkers: [],
+      raisedOverlay: null, raisedCanvas: null, wallLines: [],
     };
   }
   return state.water;
@@ -1193,7 +1199,9 @@ function destroyWater() {
   if (!w) return;
   if (w.timer) clearInterval(w.timer);
   if (w.overlay && state.map) { try { state.map.removeLayer(w.overlay); } catch { /* map going away */ } }
+  if (w.raisedOverlay && state.map) { try { state.map.removeLayer(w.raisedOverlay); } catch { /* map going away */ } }
   if (w.sourceMarkers) w.sourceMarkers.forEach((m) => { if (state.map) { try { state.map.removeLayer(m); } catch { /* map going away */ } } });
+  if (w.wallLines) w.wallLines.forEach((l) => { if (state.map) { try { state.map.removeLayer(l); } catch { /* map going away */ } } });
   state.terrainHandle?.setWaterDepths?.(null);
   state.water = null;
 }
@@ -1230,14 +1238,16 @@ function waterLossRates() {
 // (Re)build the simulation on the ground as it is now. The flow
 // directions and depression storage are computed at creation, so a
 // brush stroke that reshapes the ground needs a fresh simulation —
-// the sources survive, the water on the ground does not.
+// the sources survive, the water on the ground does not. The sim's
+// source ids are stored back on each source so the multiplier slider
+// can update a source's flow in place (setSourceGpm).
 function recreateSim() {
   const w = state.water;
   if (!w || !w.grid || !window.RouseWater) return;
   const rates = waterLossRates();
   w.sim = window.RouseWater.createSimulation(w.grid, rates);
   w.sim.setTimeScale(w.timeScale);
-  for (const s of w.sources) w.sim.addSource(s.lat, s.lon, s.gpm);
+  for (const s of w.sources) s.simId = w.sim.addSource(s.lat, s.lon, s.gpm);
 }
 
 function setWaterMode(mode) {
@@ -1247,8 +1257,9 @@ function setWaterMode(mode) {
   const runBtn = $('#btn-water-run');
   if (runBtn) runBtn.textContent = 'Run';
   w.mode = mode;
-  // Switching modes disarms the brush — otherwise the next map click
-  // does another brush stroke when the user meant to add a source.
+  // Switching modes disarms the brush and the wall — otherwise the next
+  // map click does another brush stroke or wall point when the user
+  // meant to add a source.
   if (w.brushArm !== 0) {
     w.brushArm = 0;
     const up = $('#btn-brush-up'), down = $('#btn-brush-down');
@@ -1256,6 +1267,12 @@ function setWaterMode(mode) {
     if (down) down.className = 'btn small';
     const bs = $('#water-brush-status');
     if (bs) bs.textContent = '';
+  }
+  if (w.wallArm) {
+    w.wallArm = false;
+    w.wallStart = null;
+    const wallBtn = $('#btn-wall');
+    if (wallBtn) wallBtn.className = 'btn small';
   }
   const setBtn = (el, on) => { if (el) el.className = 'btn small' + (on ? ' gold' : ''); };
   setBtn($('#btn-water-off'), mode === 'off');
@@ -1289,6 +1306,41 @@ function waterMapClick(latlng) {
     ensureWaterGrid().catch(() => {});
     return;
   }
+  // Wall tool: first click sets the start, second click builds the wall.
+  if (w.wallArm) {
+    if (!w.wallStart) {
+      w.wallStart = { lat: latlng.lat, lon: latlng.lng };
+      const bs = $('#water-brush-status');
+      if (bs) bs.textContent = 'Wall start set — click the end point.';
+      return;
+    }
+    const start = w.wallStart;
+    w.wallStart = null;
+    const heightM = w.brushDelta; // the selected raise (1 / 5 / 10 m)
+    const res = window.RouseWater.applyWall(w.grid, start.lat, start.lon, latlng.lat, latlng.lng, 5, heightM);
+    const wall = {
+      lat1: start.lat, lon1: start.lon, lat2: latlng.lat, lon2: latlng.lng,
+      lengthM: res.lengthM, areaM2: res.areaM2, effWidthM: res.effWidthM, heightM,
+    };
+    w.walls.push(wall);
+    // Draw the wall as a thick orange line on the map so it stands out.
+    if (state.map) {
+      const line = L.polyline([[wall.lat1, wall.lon1], [wall.lat2, wall.lon2]], { color: '#ea580c', weight: 5, opacity: 0.95 }).addTo(state.map);
+      line.bindPopup(`Wall — ${wall.lengthM.toFixed(0)} m long · ${wall.areaM2.toFixed(0)} m² · ${wall.heightM} m high`);
+      w.wallLines.push(line);
+    }
+    const bs = $('#water-brush-status');
+    if (bs) bs.textContent = `Wall built — ${wall.lengthM.toFixed(0)} m long, ${wall.areaM2.toFixed(0)} m², ${wall.heightM} m high.`;
+    renderWallList();
+    refreshRaisedHighlight();
+    state.terrainHandle?.refreshElevations?.();
+    if (w.sim) recreateSim();
+    if (w.mode === 'level') renderLevelOverlay();
+    else if (w.sim) renderWaterOverlay();
+    updateWaterStats();
+    updateTerrainReadout();
+    return;
+  }
   if (w.brushArm !== 0) {
     const res = window.RouseWater.applyBrush(w.grid, latlng.lat, latlng.lng, w.brushRadius, w.brushArm * w.brushDelta);
     const bs = $('#water-brush-status');
@@ -1298,7 +1350,9 @@ function waterMapClick(latlng) {
     }
     if (bs) bs.textContent = `Brush: +${res.fillM3.toFixed(1)} m³ raised, ${res.cutM3.toFixed(1)} m³ cut.`;
     // The brush reshaped the shared elevation grid — re-seat the 3D
-    // terrain on it so the stroke shows there too.
+    // terrain on it so the stroke shows there too, and highlight the
+    // reshaped ground on both views.
+    refreshRaisedHighlight();
     state.terrainHandle?.refreshElevations?.();
     if (w.sim) recreateSim();
     if (w.mode === 'level') renderLevelOverlay();
@@ -1308,22 +1362,33 @@ function waterMapClick(latlng) {
     return;
   }
   if (w.mode === 'watershed') {
-    const gpm = parseFloat($('#water-gpm')?.value) || 50;
-    w.sources.push({ lat: latlng.lat, lon: latlng.lng, gpm });
+    const baseGpm = parseFloat($('#water-gpm')?.value) || 50000;
+    const s = { lat: latlng.lat, lon: latlng.lng, baseGpm, mult: 1, gpm: baseGpm, simId: null };
+    w.sources.push(s);
     if (!w.sim) recreateSim();
-    else w.sim.addSource(latlng.lat, latlng.lng, gpm);
-    addSourceMarker(latlng.lat, latlng.lng, gpm);
+    else s.simId = w.sim.addSource(s.lat, s.lon, s.gpm);
+    addSourceMarker(s);
     renderSourceList();
     if (w.sim) renderWaterOverlay();
     updateWaterStats();
   }
 }
 
-function addSourceMarker(lat, lon, gpm) {
+// Re-draw the raised-ground highlight on both views from grid.raised
+// (orange where the ground was raised, purple where it was cut).
+function refreshRaisedHighlight() {
+  const w = state.water;
+  if (!w || !w.grid) return;
+  renderRaisedOverlay();
+  state.terrainHandle?.setRaisedHighlight?.(w.grid.raised);
+}
+
+function addSourceMarker(s) {
   const w = state.water;
   if (!state.map) return;
-  const m = L.circleMarker([lat, lon], { radius: 6, color: '#1d4ed8', weight: 2, fillColor: '#3b82f6', fillOpacity: 0.9 }).addTo(state.map);
-  m.bindPopup(`Water source — ${gpm} GPM`);
+  const m = L.circleMarker([s.lat, s.lon], { radius: 6, color: '#1d4ed8', weight: 2, fillColor: '#3b82f6', fillOpacity: 0.9 }).addTo(state.map);
+  m.bindPopup(`Water source — ${s.gpm.toLocaleString()} GPM`);
+  s.marker = m;
   w.sourceMarkers.push(m);
 }
 
@@ -1333,11 +1398,33 @@ function renderSourceList() {
   if (!el || !w) return;
   if (!w.sources.length) { el.innerHTML = '<p class="hint">No sources yet — click the map to add one.</p>'; return; }
   el.innerHTML = w.sources.map((s, i) =>
-    `<p class="hint">#${i + 1} — ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)} · ${s.gpm} GPM ` +
+    `<p class="hint">#${i + 1} — ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)} · ` +
+    `<span data-gpm="${i}">${s.gpm.toLocaleString()} GPM</span><br>` +
+    `<label style="margin:0">Boost</label> ` +
+    `<input type="range" min="1" max="50" step="1" value="${s.mult}" data-mult="${i}" style="width:140px"> ` +
+    `<span data-mult-val="${i}">${s.mult}×</span> ` +
     `<button class="btn small ghost" data-src="${i}">Remove</button></p>`).join('') +
     ` <button class="btn small ghost" id="btn-water-clear-src">Clear sources</button>`;
   el.querySelectorAll('[data-src]').forEach((b) => {
     b.onclick = () => removeWaterSource(parseInt(b.dataset.src, 10));
+  });
+  // Each source's multiplier slider: flow = base GPM × multiplier.
+  // It updates the sim's source in place (setSourceGpm), so the run
+  // keeps going and the source keeps its delivered total.
+  el.querySelectorAll('[data-mult]').forEach((slider) => {
+    slider.oninput = () => {
+      const i = parseInt(slider.dataset.mult, 10);
+      const s = w.sources[i];
+      if (!s) return;
+      s.mult = parseInt(slider.value, 10);
+      s.gpm = s.baseGpm * s.mult;
+      const val = el.querySelector(`[data-mult-val="${i}"]`);
+      if (val) val.textContent = `${s.mult}×`;
+      const gpmEl = el.querySelector(`[data-gpm="${i}"]`);
+      if (gpmEl) gpmEl.textContent = `${s.gpm.toLocaleString()} GPM`;
+      if (w.sim && s.simId != null) w.sim.setSourceGpm(s.simId, s.gpm);
+      if (s.marker) s.marker.setPopupContent(`Water source — ${s.gpm.toLocaleString()} GPM`);
+    };
   });
   const clr = $('#btn-water-clear-src');
   if (clr) clr.onclick = () => {
@@ -1349,6 +1436,36 @@ function renderSourceList() {
     clearWaterOverlay();
     updateWaterStats();
   };
+}
+
+// The wall list: each wall shows its length, footprint area and height.
+function renderWallList() {
+  const w = state.water;
+  const el = $('#water-walls');
+  if (!el || !w) return;
+  if (!w.walls.length) { el.innerHTML = ''; return; }
+  el.innerHTML = w.walls.map((wall, i) =>
+    `<p class="hint">Wall #${i + 1} — ${wall.lengthM.toFixed(0)} m long · ` +
+    `${wall.areaM2.toFixed(0)} m² (${(wall.areaM2 / 4046.8564224).toFixed(2)} ac) · ` +
+    `${wall.heightM} m high · ${wall.effWidthM.toFixed(0)} m wide ` +
+    `<button class="btn small ghost" data-wall="${i}">Remove</button></p>`).join('');
+  el.querySelectorAll('[data-wall]').forEach((b) => {
+    b.onclick = () => removeWall(parseInt(b.dataset.wall, 10));
+  });
+}
+
+// Removing a wall only removes it from the list and the map line — the
+// ground it raised stays raised (the sim has no "un-raise"), so the
+// button is honest about that in the status line.
+function removeWall(i) {
+  const w = state.water;
+  if (!w || !w.walls[i]) return;
+  w.walls.splice(i, 1);
+  const line = w.wallLines.splice(i, 1)[0];
+  if (line && state.map) { try { state.map.removeLayer(line); } catch { /* map going away */ } }
+  renderWallList();
+  const bs = $('#water-brush-status');
+  if (bs) bs.textContent = 'Wall removed from the list — the raised ground stays (use the brush to lower it).';
 }
 
 function removeWaterSource(i) {
@@ -1439,6 +1556,52 @@ function renderWaterOverlay() {
   state.terrainHandle?.setWaterDepths?.(depths);
 }
 
+// Raised-ground overlay for the flat map: paints every cell the brush
+// or a wall reshaped, orange where the ground was raised and purple
+// where it was cut, so reshaped ground stands out. Reads grid.raised,
+// which applyBrush/applyWall accumulate (metres per cell).
+function renderRaisedOverlay() {
+  const w = state.water;
+  if (!w || !w.grid || !state.map) return;
+  const g = w.grid;
+  const raised = g.raised;
+  if (!raised) return;
+  const canvas = w.raisedCanvas || (w.raisedCanvas = document.createElement('canvas'));
+  canvas.width = g.width;
+  canvas.height = g.height;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(g.width, g.height);
+  let any = false;
+  for (let i = 0; i < raised.length; i++) {
+    const r = raised[i];
+    const o = i * 4;
+    if (r > 0.05) {
+      any = true;
+      img.data[o] = 234; img.data[o + 1] = 88; img.data[o + 2] = 12; // orange
+      img.data[o + 3] = Math.round(Math.min(0.9, 0.45 + r * 0.1) * 255);
+    } else if (r < -0.05) {
+      any = true;
+      img.data[o] = 147; img.data[o + 1] = 51; img.data[o + 2] = 234; // purple
+      img.data[o + 3] = Math.round(Math.min(0.9, 0.45 + (-r) * 0.1) * 255);
+    } else {
+      img.data[o + 3] = 0;
+    }
+  }
+  if (!any) {
+    if (w.raisedOverlay && state.map) { try { state.map.removeLayer(w.raisedOverlay); } catch { /* map going away */ } }
+    w.raisedOverlay = null;
+    return;
+  }
+  ctx.putImageData(img, 0, 0);
+  const bounds = [[g.minLat, g.minLon], [g.maxLat, g.maxLon]];
+  if (!w.raisedOverlay) {
+    w.raisedOverlay = L.imageOverlay(canvas.toDataURL(), bounds, { opacity: 1, interactive: false }).addTo(state.map);
+  } else {
+    w.raisedOverlay.setUrl(canvas.toDataURL());
+    w.raisedOverlay.setBounds(bounds);
+  }
+}
+
 // Push whatever water is currently set (watershed depths or the level
 // plane) onto the 3D view — used when the 3D terrain first loads.
 function pushWaterTo3D() {
@@ -1507,6 +1670,8 @@ function updateTerrainReadout() {
 
 function armBrush(dir) {
   const w = ensureWater();
+  // Arming the brush disarms the wall (one tool at a time).
+  if (w.wallArm) { w.wallArm = false; w.wallStart = null; const wb = $('#btn-wall'); if (wb) wb.className = 'btn small'; }
   w.brushArm = w.brushArm === dir ? 0 : dir;
   // Arming the brush from a cold start: the brush needs the elevation
   // grid, which only loads once a water mode is on. Switching to
@@ -1519,6 +1684,59 @@ function armBrush(dir) {
   if (down) down.className = 'btn small' + (w.brushArm === -1 ? ' gold' : '');
   const bs = $('#water-brush-status');
   if (bs) bs.textContent = w.brushArm === 0 ? '' : (w.brushArm === 1 ? 'Raise armed — click the map.' : 'Lower armed — click the map.');
+}
+
+// The brush raise/lower amount is a preset: 1 m, 5 m or 10 m.
+function setBrushDelta(m) {
+  const w = ensureWater();
+  w.brushDelta = m;
+  document.querySelectorAll('[data-brush-d]').forEach((b) => {
+    b.className = 'btn small' + (parseFloat(b.dataset.brushD) === m ? ' gold' : '');
+  });
+}
+
+// The wall tool: click once to set the start, click again for the end.
+function armWall() {
+  const w = ensureWater();
+  // Arming the wall disarms the brush (one tool at a time).
+  if (w.brushArm !== 0) {
+    w.brushArm = 0;
+    const up = $('#btn-brush-up'), down = $('#btn-brush-down');
+    if (up) up.className = 'btn small';
+    if (down) down.className = 'btn small';
+  }
+  w.wallArm = !w.wallArm;
+  w.wallStart = null;
+  if (w.wallArm && w.mode === 'off') setWaterMode('watershed');
+  const wb = $('#btn-wall');
+  if (wb) wb.className = 'btn small' + (w.wallArm ? ' gold' : '');
+  const bs = $('#water-brush-status');
+  if (bs) bs.textContent = w.wallArm ? 'Wall armed — click the start point.' : '';
+}
+
+// Swap the property map stage between flat-satellite main (3D thumbnail)
+// and 3D main (flat-satellite thumbnail). Both views stay live; the
+// resize calls re-seat each renderer at its new size.
+function setViewMode(mode) {
+  const stage = $('#map-stage');
+  if (!stage) return;
+  const btn = $('#btn-view-toggle');
+  if (mode === '3d') {
+    stage.classList.remove('view-flat');
+    stage.classList.add('view-3d');
+    if (btn) btn.textContent = 'Show flat map';
+    // The 3D view must be loaded before it can be the main view.
+    if (!state.terrainHandle) loadTerrain3D();
+  } else {
+    stage.classList.remove('view-3d');
+    stage.classList.add('view-flat');
+    if (btn) btn.textContent = 'Show 3D';
+  }
+  // Let the CSS swap land, then re-seat both renderers at their new size.
+  requestAnimationFrame(() => {
+    state.map?.invalidateSize();
+    state.terrainHandle?.resize();
+  });
 }
 
 function wireWater() {
@@ -1571,10 +1789,19 @@ function wireWater() {
   };
   $('#btn-brush-up').onclick = () => armBrush(1);
   $('#btn-brush-down').onclick = () => armBrush(-1);
-  $('#water-gpm').onchange = () => { const w = ensureWater(); w.gpm = parseFloat($('#water-gpm').value) || 50; };
+  $('#btn-wall').onclick = () => armWall();
+  document.querySelectorAll('[data-brush-d]').forEach((b) => {
+    b.onclick = () => setBrushDelta(parseFloat(b.dataset.brushD));
+  });
+  setBrushDelta(1); // default raise is 1 m
+  $('#water-gpm').onchange = () => { const w = ensureWater(); w.gpm = parseFloat($('#water-gpm').value) || 50000; };
   $('#water-brush-r').onchange = () => { const w = ensureWater(); w.brushRadius = Math.max(1, parseFloat($('#water-brush-r').value) || 15); };
-  $('#water-brush-d').onchange = () => { const w = ensureWater(); w.brushDelta = Math.max(0.05, parseFloat($('#water-brush-d').value) || 0.5); };
+  $('#btn-view-toggle').onclick = () => {
+    const stage = $('#map-stage');
+    setViewMode(stage?.classList.contains('view-3d') ? 'flat' : '3d');
+  };
   renderSourceList();
+  renderWallList();
   updateWaterStats();
 }
 
@@ -1605,6 +1832,9 @@ function initDetailMap() {
   renderBoundaryLabels();
   map.fitBounds(state.mapLayers.boundary.getBounds().pad(0.25));
   renderDetailMarkers();
+  // The map lives in the square stage; let the layout settle, then
+  // re-seat the tiles at the stage's actual size.
+  requestAnimationFrame(() => { try { map.invalidateSize(); } catch { /* map going away */ } });
   // Water layer clicks: add a source, or apply the brush, when the
   // water layer is on. Clicking a numbered badge still opens its popup —
   // markers do not bubble their clicks to the map.

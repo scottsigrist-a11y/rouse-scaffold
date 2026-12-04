@@ -278,6 +278,19 @@
       }
     }
 
+    // Update an existing source's flow rate in place, without recreating
+    // the sim and without resetting its delivered total. The caller uses
+    // this when a source's multiplier slider changes.
+    function setSourceGpm(id, gpm) {
+      for (let i = 0; i < sources.length; i++) {
+        if (sources[i].id === id) {
+          sources[i].gpm = gpm;
+          return true;
+        }
+      }
+      return false;
+    }
+
     function listSources() {
       return sources.map(s => ({ ...s }));
     }
@@ -440,6 +453,7 @@
     return {
       addSource,
       removeSource,
+      setSourceGpm,
       listSources,
       setTimeScale,
       step,
@@ -532,6 +546,11 @@
       const height = grid.height;
       const cellSizeM = grid.cellSizeM;
       const elev = grid.elev;
+      // Raised-cell tracking: grid.raised accumulates the total raise
+      // (positive) or cut (negative) in metres per cell across all brush
+      // and wall strokes, so the UI can highlight reshaped ground. It is
+      // created lazily and lives as long as the grid object does.
+      if (!grid.raised) grid.raised = new Float32Array(width * height);
 
       let cutM3 = 0;
       let fillM3 = 0;
@@ -564,6 +583,7 @@
                   const idx = j * width + i;
                   
                   elev[idx] += appliedDelta;
+                  if (appliedDelta !== 0) grid.raised[idx] += appliedDelta;
 
                   const vol = Math.abs(appliedDelta) * cellAreaM2;
                   if (appliedDelta > 0) {
@@ -578,6 +598,95 @@
       return {
           cutM3: Number(cutM3),
           fillM3: Number(fillM3)
+      };
+  }
+
+  // Raise a straight WALL (a raised strip) along the segment from
+  // (lat1, lon1) to (lat2, lon2). The strip is widthM wide (centred on
+  // the segment) and heightM tall at its centreline, tapering to zero at
+  // the strip edges with the same cosine falloff as applyBrush. The
+  // strip is at least one grid cell wide (effective width =
+  // max(widthM, cellSizeM)) — a narrower wall would fall between cell
+  // centres and come out patchy or invisible on a coarse grid. Returns
+  // {fillM3, lengthM, areaM2, effWidthM, cells}: lengthM is the segment
+  // length in metres, areaM2 = lengthM * effWidthM (the wall's actual
+  // footprint), cells is the number of cells raised, fillM3 the volume
+  // added. Raised cells are recorded in grid.raised (see applyBrush) so
+  // the UI can highlight the wall. A zero-length segment raises a
+  // single circular patch of radius widthM/2 at that point.
+  function applyWall(grid, lat1, lon1, lat2, lon2, widthM, heightM) {
+      const width = grid.width;
+      const height = grid.height;
+      const cellSizeM = grid.cellSizeM;
+      const elev = grid.elev;
+      if (!grid.raised) grid.raised = new Float32Array(width * height);
+      const cellAreaM2 = cellSizeM * cellSizeM;
+      const effWidthM = Math.max(widthM, cellSizeM);
+      const halfWidth = effWidthM / 2;
+      const lengthM = haversineM(lat1, lon1, lat2, lon2);
+
+      if (lengthM === 0) {
+          const r = applyBrush(grid, lat1, lon1, halfWidth, heightM);
+          return { fillM3: Number(r.fillM3), lengthM: 0, areaM2: 0, effWidthM: Number(effWidthM), cells: 0 };
+      }
+
+      // Local flat-earth projection centred on the segment start:
+      // metres per degree, so the perpendicular distance to the segment
+      // is a plain 2D distance in metre space.
+      const cosLat = Math.cos(lat1 * Math.PI / 180);
+      const mPerDegLat = 111111;
+      const mPerDegLon = 111111 * cosLat;
+      const segDx = (lon2 - lon1) * mPerDegLon;
+      const segDy = (lat2 - lat1) * mPerDegLat;
+      const segLenSq = segDx * segDx + segDy * segDy;
+
+      // Bounding box around the segment, expanded by halfWidth plus a
+      // margin, converted to grid indices the same way applyBrush does.
+      const marginM = halfWidth + cellSizeM * 2;
+      const latPerM = 1 / 111111;
+      const lonPerM = 1 / (111111 * cosLat);
+      const minLatBox = Math.min(lat1, lat2) - marginM * latPerM;
+      const maxLatBox = Math.max(lat1, lat2) + marginM * latPerM;
+      const minLonBox = Math.min(lon1, lon2) - marginM * lonPerM;
+      const maxLonBox = Math.max(lon1, lon2) + marginM * lonPerM;
+      const jStart = Math.max(0, Math.floor((grid.maxLat - maxLatBox) / (grid.maxLat - grid.minLat) * height));
+      const jEnd = Math.min(height - 1, Math.ceil((grid.maxLat - minLatBox) / (grid.maxLat - grid.minLat) * height));
+      const iStart = Math.max(0, Math.floor((minLonBox - grid.minLon) / (grid.maxLon - grid.minLon) * width));
+      const iEnd = Math.min(width - 1, Math.ceil((maxLonBox - grid.minLon) / (grid.maxLon - grid.minLon) * width));
+
+      let fillM3 = 0;
+      let cells = 0;
+      for (let j = jStart; j <= jEnd; j++) {
+          for (let i = iStart; i <= iEnd; i++) {
+              const center = cellLatLon(grid, i, j);
+              const cellDx = (center.lon - lon1) * mPerDegLon;
+              const cellDy = (center.lat - lat1) * mPerDegLat;
+              // Project the cell onto the segment, clamped to [0, 1],
+              // and take the perpendicular distance to the closest point.
+              let t = (cellDx * segDx + cellDy * segDy) / segLenSq;
+              if (t < 0) t = 0;
+              else if (t > 1) t = 1;
+              const distX = cellDx - t * segDx;
+              const distY = cellDy - t * segDy;
+              const d = Math.sqrt(distX * distX + distY * distY);
+              if (d < halfWidth) {
+                  const factor = 0.5 + 0.5 * Math.cos(Math.PI * d / halfWidth);
+                  const appliedDelta = heightM * factor;
+                  const idx = j * width + i;
+                  elev[idx] += appliedDelta;
+                  if (appliedDelta !== 0) grid.raised[idx] += appliedDelta;
+                  fillM3 += appliedDelta * cellAreaM2;
+                  cells++;
+              }
+          }
+      }
+
+      return {
+          fillM3: Number(fillM3),
+          lengthM: Number(lengthM),
+          areaM2: Number(lengthM * effWidthM),
+          effWidthM: Number(effWidthM),
+          cells: Number(cells)
       };
   }
 
@@ -743,6 +852,7 @@
     levelStats: levelStats,
     levelMask: levelMask,
     applyBrush: applyBrush,
+    applyWall: applyWall,
     terrainDelta: terrainDelta,
     buildReport: buildReport
   };

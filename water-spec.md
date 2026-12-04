@@ -207,6 +207,22 @@ grid in place.
   edge, smooth in between. Returns `{ cutM3, fillM3 }` for this stroke only:
   `fillM3` is the volume added (deltaM > 0 part), `cutM3` the volume removed.
   Volumes are `sum(|delta applied|) * cellSizeM^2` over affected cells.
+  Both applyBrush and applyWall record the reshaping in `grid.raised`
+  (a Float32Array, created lazily, metres per cell, accumulated across
+  strokes) so the UI can highlight reshaped ground.
+- `applyWall(grid, lat1, lon1, lat2, lon2, widthM, heightM)` — raise a
+  straight wall (a strip) along the segment. The strip is widthM wide
+  (centred on the segment) and heightM tall at its centreline, tapering
+  to zero at the strip edges with the same cosine falloff. The strip is
+  at least one grid cell wide (effective width = max(widthM, cellSizeM))
+  so it is continuous on a coarse grid. Returns `{ fillM3, lengthM,
+  areaM2, effWidthM, cells }`: lengthM is the segment length in metres,
+  areaM2 = lengthM * effWidthM (the wall's actual footprint). A
+  zero-length segment raises a single circular patch of radius widthM/2.
+- `setSourceGpm(id, gpm)` (a method on the simulation) — update an
+  existing source's flow rate in place, keeping its delivered total, so
+  a per-source multiplier slider does not need a fresh simulation.
+  Returns true if the id was found, false if not.
 - `terrainDelta(originalElev, grid)` → `{ cutM3, cutYd3, fillM3, fillYd3,
   netM3 }` comparing the live grid with the original elevations.
   `1 m³ = 1.30795 yd³`.
