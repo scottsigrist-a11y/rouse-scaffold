@@ -404,10 +404,10 @@
           overlayPoint(dot, p.lon, p.lat, 3);
           var label = textSprite(
             [p.lat.toFixed(5) + ', ' + p.lon.toFixed(5), Math.round(elevM) + ' m'],
-            spanM * 0.11
+            spanM * 0.06
           );
           scene.add(label);
-          overlayPoint(label, p.lon, p.lat, spanM * 0.045);
+          overlayPoint(label, p.lon, p.lat, 12);
         });
         for (var k = 0; k < rn; k++) {
           var p1 = ringPts[k], p2 = ringPts[(k + 1) % rn];
@@ -417,10 +417,10 @@
           var lenM = Math.hypot(dx, dy);
           var sideLabel = textSprite(
             [Math.round(lenM) + ' m · ' + Math.round(lenM * 3.28084).toLocaleString() + ' ft'],
-            spanM * 0.075
+            spanM * 0.045
           );
           scene.add(sideLabel);
-          overlayPoint(sideLabel, midLon, midLat, spanM * 0.03);
+          overlayPoint(sideLabel, midLon, midLat, 12);
         }
       }
     }
@@ -448,7 +448,7 @@
         scene.add(leader);
         overlayLine(leader, [
           { lon: a.lon, lat: a.lat, yOff: 3 },
-          { lon: a.lon, lat: a.lat, yOff: 70 },
+          { lon: a.lon, lat: a.lat, yOff: 60 },
         ]);
         var c = document.createElement('canvas');
         c.width = 96;
@@ -469,8 +469,8 @@
         var tex = new THREE.CanvasTexture(c);
         var sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true }));
         disposables.push(tex, sprite.material);
-        overlayPoint(sprite, a.lon, a.lat, 70);
-        sprite.scale.set(90, 90, 1);
+        overlayPoint(sprite, a.lon, a.lat, 60);
+        sprite.scale.set(75, 75, 1);
         sprite.userData.rank = a.rank;
         scene.add(sprite);
         sprites.push(sprite);
@@ -530,6 +530,7 @@
         applyExaggeration();
       },
       resetView: function () {
+        resize();
         camera.position.copy(homePos);
         controls.target.copy(homeTarget);
         controls.update();

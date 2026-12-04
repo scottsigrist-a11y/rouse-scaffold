@@ -1104,9 +1104,12 @@ function renderBoundaryLabels() {
     const last = ring[ring.length - 1];
     if (last[0] === ring[0][0] && last[1] === ring[0][1]) ring.pop();
   }
+  // Corners sit just INSIDE the boundary, sides just OUTSIDE it, so the
+  // two sets of labels can never sit on the same line and collide.
+  const centroid = ring.reduce((c, [lon, lat]) => ({ lon: c.lon + lon / ring.length, lat: c.lat + lat / ring.length }), { lon: 0, lat: 0 });
   const cornerTips = [];
   ring.forEach(([lon, lat]) => {
-    const tip = L.tooltip({ permanent: true, direction: 'auto', className: 'boundary-label', interactive: false })
+    const tip = L.tooltip({ permanent: true, direction: lat > centroid.lat ? 'bottom' : 'top', className: 'boundary-label', interactive: false })
       .setLatLng([lat, lon])
       .setContent(`${lat.toFixed(5)}, ${lon.toFixed(5)}`);
     tip.addTo(group);
@@ -1120,8 +1123,18 @@ function renderBoundaryLabels() {
     const dy = (lat2 - lat1) * 111000;
     const lenM = Math.hypot(dx, dy);
     const lenFt = lenM * 3.28084;
+    // Offset the label 25 m outward from the line (away from the centroid),
+    // so the boundary never passes through the label itself.
+    let outLon = midLon, outLat = midLat;
+    const ox = (midLon - centroid.lon) * 111000 * Math.cos((midLat * Math.PI) / 180);
+    const oy = (midLat - centroid.lat) * 111000;
+    const oLen = Math.hypot(ox, oy);
+    if (oLen > 0) {
+      outLat = midLat + (25 * (oy / oLen)) / 111000;
+      outLon = midLon + (25 * (ox / oLen)) / (111000 * Math.cos((midLat * Math.PI) / 180));
+    }
     L.tooltip({ permanent: true, direction: 'center', className: 'boundary-label side', interactive: false })
-      .setLatLng([midLat, midLon])
+      .setLatLng([outLat, outLon])
       .setContent(`${Math.round(lenM)} m · ${Math.round(lenFt).toLocaleString()} ft`)
       .addTo(group);
   }
