@@ -296,6 +296,40 @@
       });
       var lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
       scene.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xc0a062 })));
+      // A flat gold ribbon on the terrain, so the boundary reads clearly
+      // against the satellite photo (the 1px line alone is too faint).
+      var rpts = ring.map(function (p) { return { lon: p[0], lat: p[1] }; });
+      if (rpts.length > 1 && rpts[0].lon === rpts[rpts.length - 1].lon && rpts[0].lat === rpts[rpts.length - 1].lat) rpts.pop();
+      var rn = rpts.length;
+      if (rn >= 3) {
+        var halfW = 2.5; // metres each side of the boundary line
+        var rPos = [];
+        var rIdx = [];
+        for (var k = 0; k < rn; k++) {
+          var prev = rpts[(k - 1 + rn) % rn];
+          var cur = rpts[k];
+          var next = rpts[(k + 1) % rn];
+          var ddx = (next.lon - prev.lon) * gkx;
+          var ddz = -((next.lat - prev.lat) * gky);
+          var dlen = Math.hypot(ddx, ddz) || 1;
+          var px = -ddz / dlen, pz = ddx / dlen;
+          var lonA = cur.lon + (px * halfW) / gkx;
+          var latA = cur.lat - (pz * halfW) / gky;
+          var lonB = cur.lon - (px * halfW) / gkx;
+          var latB = cur.lat + (pz * halfW) / gky;
+          rPos.push(
+            (lonA - gridLonC) * gkx, (sampleElev(g, lonA, latA) - g.min) * ex + 1.5, -(latA - gridLatC) * gky,
+            (lonB - gridLonC) * gkx, (sampleElev(g, lonB, latB) - g.min) * ex + 1.5, -(latB - gridLatC) * gky
+          );
+          var k2 = (k + 1) % rn;
+          rIdx.push(2 * k, 2 * k + 1, 2 * k2, 2 * k + 1, 2 * k2 + 1, 2 * k2);
+        }
+        var ribbonGeo = new THREE.BufferGeometry();
+        ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+        ribbonGeo.setIndex(rIdx);
+        ribbonGeo.computeVertexNormals();
+        scene.add(new THREE.Mesh(ribbonGeo, new THREE.MeshBasicMaterial({ color: 0xc0a062, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })));
+      }
     }
 
     // Numbered flag markers, matching the 2D map. Click one to see it.

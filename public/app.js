@@ -666,8 +666,8 @@ function renderProject() {
       <div class="toolbar">
         <button class="btn small" id="btn-load-3d">Load 3D terrain</button>
         <label for="exag-range" style="margin:0">Height exaggeration</label>
-        <input type="range" id="exag-range" min="1" max="10" step="1" value="4" style="width:140px">
-        <span id="exag-val">4×</span>
+        <input type="range" id="exag-range" min="1" max="10" step="1" value="6" style="width:140px">
+        <span id="exag-val">6×</span>
         <button class="btn small ghost" id="btn-reset-3d">Reset view</button>
       </div>
       <div id="terrain3d-status" class="map-note hint"></div>
